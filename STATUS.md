@@ -15,5 +15,6 @@
 - **启动窗口**：`.\Start.cmd` 调用运行版的 `launch.py`，以 Chrome/Edge 独立应用窗口（`--app` + 独立 `user-data-dir`，无标签栏/地址栏）打开控制台。
 - **桌面图标**：`assets\route-replay.ico`（由 `assets\route-replay.png` 生成多尺寸 .ico）；桌面快捷方式 `路线回放.lnk` 指向 `pythonw.exe` + `launch.py`，无控制台黑窗。
 - **窗口/标题图标**：`desktop/favicon.ico`、`desktop/icon.png` 由 `/favicon.ico`、`/icon.png` 提供；页面标题头与模式门标题均内嵌该图标，Chrome/Edge 独立窗口与任务栏使用 favicon。
-- **验证**：Python `143` 项通过（`1` skip）；`node test\test_panel.cjs` 通过；headless Chrome 核对模式门 / 模拟 / 调试三视图。
+- **修复（pythonw 启动）**：桌面快捷方式用 pythonw 启动时，服务/桥接曾继承 pythonw，PowerShell 不等它结束即报「MuMu relay stopped with an error.」；`launch.py` 启动服务与 `core.command_environment` 提供 `ROUTE_PYTHON` 时统一改为同目录 `python.exe`。
+- **验证**：Python `145` 项通过（`1` skip）；`node test\test_panel.cjs` 通过；headless Chrome 核对模式门 / 模拟 / 调试三视图。
 - **说明**：默认 `default` 为程序内置空白配置；旧版 0.8.19 保留原样。

@@ -25,4 +25,21 @@ class AppWindowLaunchTests(unittest.TestCase):
             self.assertIn('--user-data-dir='+profile,args)
             self.assertTrue(Path(profile).is_dir())
 
+
+class PythonwBridgeTests(unittest.TestCase):
+    def test_console_python_prefers_sibling_python_exe(self):
+        with tempfile.TemporaryDirectory() as folder:
+            py=Path(folder)/'python.exe';py.write_bytes(b'')
+            pw=Path(folder)/'pythonw.exe';pw.write_bytes(b'')
+            with patch.object(launch.sys,'executable',str(pw)):
+                self.assertEqual(launch.console_python(),str(py))
+    def test_bridge_environment_uses_console_python(self):
+        import core
+        with tempfile.TemporaryDirectory() as folder:
+            py=Path(folder)/'python.exe';py.write_bytes(b'')
+            pw=Path(folder)/'pythonw.exe';pw.write_bytes(b'')
+            with patch.object(core.sys,'executable',str(pw)):
+                env=core.command_environment('powershell.exe')
+            self.assertEqual(env['ROUTE_PYTHON'],str(py))
+
 if __name__=='__main__':unittest.main()

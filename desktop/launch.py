@@ -15,6 +15,18 @@ VERSION='0.9.0'
 LOCAL_HTTP=urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def console_python():
+    # The desktop shortcut starts this launcher with pythonw.exe (no console).
+    # PowerShell children (relay/helper bridges) must run under console python.exe;
+    # otherwise PowerShell returns before them and reports a false relay failure.
+    executable=Path(sys.executable)
+    if executable.name.lower()=='pythonw.exe':
+        sibling=executable.with_name('python.exe')
+        if sibling.is_file():
+            return str(sibling)
+    return sys.executable
+
+
 def browser_executables():
     locations=[Path(os.environ.get('ProgramFiles','C:/Program Files')),
                Path(os.environ.get('ProgramFiles(x86)','C:/Program Files (x86)')),
@@ -108,7 +120,7 @@ def main():
     ready=existing(record,root)
     if ready is None:
         with (data/'host.err').open('wb') as errors:
-            child=subprocess.Popen([sys.executable,'-B',str(root/'desktop/server.py'),'--root',str(root),'--state-dir',str(data)],
+            child=subprocess.Popen([console_python(),'-B',str(root/'desktop/server.py'),'--root',str(root),'--state-dir',str(data)],
                                    stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=errors,
                                    creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         deadline=time.monotonic()+15

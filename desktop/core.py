@@ -143,9 +143,18 @@ def sports_installation_matches(details, version, exists):
     return exists and 'versionName='+version in details and 'primaryCpuAbi='+SPORT_BUILDS[version]['abi'] in details
 
 
+def console_python():
+    executable=Path(sys.executable)
+    if executable.name.lower()=='pythonw.exe':
+        sibling=executable.with_name('python.exe')
+        if sibling.is_file():
+            return str(sibling)
+    return sys.executable
+
+
 def command_environment(executable):
     env=os.environ.copy()
-    env['ROUTE_PYTHON']=sys.executable
+    env['ROUTE_PYTHON']=console_python()
     # Pin the same loopback server in PowerShell -> Python -> adb descendants.
     for key in list(env):
         if key.casefold() in {'adb_server_socket', 'android_adb_server_port', 'android_adb_server_address'}:
