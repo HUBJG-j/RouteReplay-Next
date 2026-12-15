@@ -26,6 +26,7 @@ OWN = 'lab.route.replay'
 SCHOOL_URL = 'http://petzjk.hust.edu.cn/cgapp-server/uploads/version/%E5%8D%8E%E4%B8%AD%E5%A4%A7%E4%BD%93%E8%82%B264%E4%BD%8D.apk'
 SCHOOL_HASH = 'f2a2b88c081bbb71a29e435fcd1f183d407fa64b896308678978aa7acb570590'
 INSTALLER_URL = 'https://mumu.nie.netease.com/api/dl/win?channel=gwwin'
+DEFAULT_INSTANCE_NAME = '回放实例'
 ACTIVE = {'starting', 'running'}
 _INSTANCE_LOCK = threading.RLock()
 _INSTANCE_OWNERS = {}
@@ -491,6 +492,16 @@ class Workflow:
                 raise ValueError('上次任务已结束；请核对状态后选择“开始新一次”')
             self.start(self.state['config'])
 
+    def create_instance(self):
+        before = {str(d['index']) for d in self.devices()}
+        self.step('instance', 'running', '正在创建全新 Android实例…')
+        self.cli('create', '--number', '1', '--version', '12', '--mini', timeout=240)
+        created = [d for d in self.devices() if str(d['index']) not in before]
+        if len(created) != 1:
+            raise RuntimeError('未能确认新实例编号，请在参数面板明确选择实例')
+        self.index = str(created[0]['index'])
+        self.cli('rename', '--vmindex', self.index, '--name', DEFAULT_INSTANCE_NAME, timeout=30)
+
     def remembered_instance(self, devices):
         remembered = self.state.get('resolved_instance', '')
         if not remembered:
@@ -761,13 +772,7 @@ class Workflow:
                     if remembered:
                         self.index = remembered
                     else:
-                        before = {str(d['index']) for d in devices}
-                        self.step('instance', 'running', '正在创建全新 Android实例…')
-                        self.cli('create', '--number', '1', '--version', '12', '--mini', timeout=240)
-                        created = [d for d in self.devices() if str(d['index']) not in before]
-                        if len(created) != 1:
-                            raise RuntimeError('未能确认新实例编号，请在参数面板明确选择实例')
-                        self.index = str(created[0]['index'])
+                        self.create_instance()
                         self.state['resolved_instance'] = self.index; self.save()
                 self.reserve_instance()
             device = self.cli('info', '--vmindex', self.index)
