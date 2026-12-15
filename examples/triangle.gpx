@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Route Replay Lab">
+  <trk><name>示例三角形（仅测试）</name><trkseg>
+    <trkpt lat="30.000000" lon="114.000000"/>
+    <trkpt lat="30.000000" lon="114.000300"/>
+    <trkpt lat="30.000200" lon="114.000300"/>
+  </trkseg></trk>
+</gpx>

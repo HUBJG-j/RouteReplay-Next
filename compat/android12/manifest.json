@@ -1,0 +1,18 @@
+{
+  "android": "12.0",
+  "native_bridge_sha256": "24d0054a8ea291ece0206f17e8fcdff06f7427a316f6c7133ab89f963c55f8d6",
+  "translator_sha256": "00d3e51de8666b8cc8f79b529f40dcbe596c7c1b2b0cf508ede96ce2513a2d4a",
+  "callback_bytes": 144,
+  "callback_version": 6,
+  "branch": {
+    "offset": 3271268,
+    "before": "33c04881c4580400",
+    "after": "e9fd010000580400"
+  },
+  "padding": {
+    "offset": 3271782,
+    "before": "0f1f000f1f800000",
+    "after": "6ada58e9f3f9ffff"
+  },
+  "return_epilogue": 3270241
+}

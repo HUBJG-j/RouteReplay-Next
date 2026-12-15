@@ -1,0 +1,39 @@
+# Common security & runtime exclusions
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+.dsh/
+.deepseek-harness/
+.dsh-progress/
+.env
+.env.*
+*.bak
+*.bak-*
+*.log
+hs_err_pid*
+*secret*
+*credential*
+*.key
+.DS_Store
+Thumbs.db
+
+# Heavy build/runtime/reverse artifacts
+.build/
+.tools/
+dist/
+target-analysis/
+dsh-only/
+track-osm-source.xml
+*.apk
+*.zip
+*.tar
+*.gz
+runs/
+data/
+
+# Existing project rules
+.tools/
+.build/
+target-analysis/
+dsh-only/

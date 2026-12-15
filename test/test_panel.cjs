@@ -1,0 +1,150 @@
+// Regression test for the mode-gated RouteReplay UI (strict DOM fixture).
+const fs=require('fs'),vm=require('vm'),assert=require('assert'),path=require('path');
+const root=path.resolve(__dirname,'..'),html=fs.readFileSync(path.join(root,'desktop/index.html'),'utf8');
+const ids=[...html.matchAll(/id="([^"]+)"/g)].map(m=>m[1]),noop=()=>{},drawing=new Proxy({},{get:(o,k)=>o[k]||noop});
+const names=['default','one','two'];
+const liveProcess={id:1,kind:'command',label:'mumu-cli.exe main launch',pid:4321,stage:'checking',started_at:'2026-12-15T16:21:14+08:00',duration:30,status:'running',error:''};
+const liveBatch={available:true,request_id:'e'.repeat(32),profiles:['one','two'],accepted:true,created:1000,rows:[
+ {name:'one',dispatch_status:'started',phase:'failed',busy:false,message:'Command timed out',error:'mumu-cli timed out after 30 seconds',instance:'15',job:'a'.repeat(32),steps:{mumu:{status:'running',message:'等待 MuMu 主程序'}},processes:[liveProcess]},
+ {name:'two',dispatch_status:'started',phase:'complete',busy:false,message:'已完成',error:'',instance:'16',job:'b'.repeat(32),steps:{},processes:[]}]};
+const liveDiagnostics={profile:'one',phase:'failed',busy:false,message:'Command timed out',error:'mumu-cli timed out after 30 seconds',steps:{mumu:{status:'running',message:'等待 MuMu 主程序'}},running:[liveProcess],recent:[{...liveProcess,status:'timeout',returncode:-9,error:'command timed out after 30 seconds'}],logs:{'relay.log':{size:14,tail:'relay started\n'}}};
+function panel(opts={}){
+ const search=opts.search!==undefined?opts.search:'?profile=one&mode=sim';
+ const requests=[],opened=[],listeners={},windowListeners={};
+ const fixture={saved:opts.saved||null,revision:0,batchRequests:[],copied:''};
+ const makeEl=()=>{const el={value:'',checked:false,textContent:'',className:'',options:[],children:[],disabled:false,
+  replaceChildren(...items){this.options=items;this.children=items;this.value=items[0]?.value||'';},
+  add(option){if(!this.options.length)this.value=option.value;this.options.push(option);},
+  append(...nodes){this.children.push(...nodes);},querySelectorAll:()=>[],getContext:()=>drawing,getBoundingClientRect:()=>({width:400,height:300}),setPointerCapture:noop};return el;};
+ const elements=new Map(ids.map(id=>[id,makeEl()]));
+ for(const [id,value]of Object.entries({pace:'4:10',km:'2.1',deviation:'0',ramp:'0',loop:'true',direction:'0',sports_version:'1.2.1',instance:''}))elements.get(id).value=value;
+ for(const id of ['random_start','automatic','fast'])elements.get(id).checked=true;
+ const bodyClasses=new Set(['gate']);
+ const body={classList:{add(...c){c.forEach(x=>bodyClasses.add(x));},remove(...c){c.forEach(x=>bodyClasses.delete(x));},toggle(c,f){if(f===undefined){if(bodyClasses.has(c))bodyClasses.delete(c);else bodyClasses.add(c);}else if(f)bodyClasses.add(c);else bodyClasses.delete(c);},contains(c){return bodyClasses.has(c);}}};
+ const location={hash:'#token',pathname:'/',search,href:''};
+ const context=vm.createContext({
+  document:{body,getElementById:id=>{assert(elements.has(id),'Unknown DOM id '+id);return elements.get(id);},createElement:()=>makeEl(),createTextNode:x=>x,addEventListener:(name,fn)=>listeners[name]=fn},
+  location,history:{replaceState:noop},sessionStorage:{getItem:()=>null,setItem:noop},
+  window:{open:u=>opened.push(u),addEventListener:(name,fn)=>windowListeners[name]=fn},navigator:{clipboard:{writeText:async text=>{fixture.copied=text;}}},devicePixelRatio:1,
+  Image:class{},Option:class{constructor(text,value){this.text=text;this.value=value;}},URLSearchParams,console,crypto:require('crypto'),
+  setInterval:()=>1,clearInterval:noop,setTimeout:()=>1,clearTimeout:noop,
+  fetch:async(url,options)=>{
+   requests.push({url,options});let data;
+   if(url.startsWith('/api/batch-start?')){
+    const bodyObj=JSON.parse(options.body);fixture.batchRequests.push(bodyObj);
+    if(opts.batchMode==='network'){opts.batchMode='ok';throw new Error('fixture response lost');}
+    if(opts.batchMode==='reject')return{ok:false,status:409,json:async()=>({accepted:false,error:'实例冲突',results:bodyObj.profiles.map(name=>({name,status:'invalid',message:'实例冲突'}))})};
+    data={accepted:true,results:bodyObj.profiles.map(name=>({name,status:'started',message:'按各自保存参数发起启动'}))};
+   }
+   else if(url.startsWith('/api/settings?')){
+    if(Number(options.headers['If-Match'])!==fixture.revision)return{ok:false,status:409,json:async()=>({error:'其他窗口已保存此配置'})};
+    fixture.saved=JSON.parse(options.body);fixture.revision++;data={settings:{draft:fixture.saved,updated:1000,revision:fixture.revision},profiles:names};
+   }
+   else if(url.startsWith('/api/profiles?'))data={profiles:names,entries:[],settings:{draft:fixture.saved,revision:fixture.revision}};
+   else if(['/api/resume?','/api/stop?'].some(prefix=>url.startsWith(prefix)))data={phase:'paused',busy:false,message:'Paused',steps:{},config:{km:3}};
+   else if(url.startsWith('/api/batch-status?'))data=liveBatch;
+   else if(url.startsWith('/api/processes?'))data={processes:[{profile:'one',...liveProcess}]};
+   else if(url.startsWith('/api/diagnostics?'))data=liveDiagnostics;
+   else data={presets:[{id:'west',name:'West',points:[[30.5145,114.4014],[30.5146,114.4014]]}],home:'F:\\Program Files\\Netease\\MuMu',devices:[{index:15,name:'MuMu安卓设备-15'},{index:16,name:'MuMu安卓设备-16'}],state:opts.state||{message:'Idle',phase:'idle',steps:{},busy:false,resolved_instance:'15'},profiles:names,entries:[],settings:{draft:fixture.saved,updated:fixture.saved?1000:null,revision:fixture.revision}};
+   return{ok:true,json:async()=>data};
+  }
+ });
+ vm.runInContext(fs.readFileSync(path.join(root,'desktop/app.js'),'utf8'),context);
+ return{context,elements,requests,opened,listeners,fixture,bodyClasses,location};
+}
+async function main(){
+ // Static requirements
+ assert(!ids.includes('openSavedProfile')&&!ids.includes('openLatest')&&!ids.includes('checkLatest')&&!ids.includes('restoreLatest')&&!ids.includes('latestStatus')&&!ids.includes('bindingStatus'));
+ assert(!html.includes('Android 12 实例')&&html.includes('Android实例'));
+ assert(!html.includes('Android15')&&!html.includes('7号')&&!html.includes('检查7号'));
+ assert(/<option value="1\.2\.1" selected>/.test(html));
+ assert(/id="km"[^>]*value="2\.1"/.test(html));
+ assert(/id="pace"[^>]*value="4:10"/.test(html));
+ assert(html.includes('modeGate')&&html.includes('enterSim')&&html.includes('enterDebug')&&html.includes('modeSwitch'));
+ // Gate mode: only two mode choices, no API calls
+ const gate=panel({search:''});await new Promise(setImmediate);
+ assert(gate.bodyClasses.has('gate'));
+ assert.strictEqual(gate.requests.length,0);
+ gate.elements.get('enterSim').onclick();assert(gate.location.href.includes('/?profile=default&mode=sim'));
+ gate.elements.get('enterDebug').onclick();assert(gate.location.href.includes('mode=debug'));
+ // Simulation mode
+ const sim=panel({search:'?profile=one&mode=sim'});await new Promise(setImmediate);
+ const{context,elements,requests}=sim;
+ assert(sim.bodyClasses.has('mode-sim'));
+ assert.strictEqual(elements.get('instance').value,'15');
+ assert(elements.get('instance').options.some(o=>o.value==='15'&&o.text.includes('15')));
+ assert.strictEqual(elements.get('sports_version').value,'1.2.1');
+ assert(elements.get('simSummary').children.length>=6);
+ assert(elements.get('simSummary').children.some(c=>JSON.stringify(c.children||[]).includes('Android实例')));
+ elements.get('savedProfiles').value='two';await elements.get('savedProfiles').onchange();
+ assert(sim.location.href.includes('profile=two')&&sim.location.href.includes('mode=sim'));
+ vm.runInContext("batchSelected.add('one');batchSelected.add('two');updateBatchControls()",context);
+ const batchCount=sim.fixture.batchRequests.length;
+ await Promise.all([elements.get('batchStart').onclick(),elements.get('batchStart').onclick()]);
+ assert.strictEqual(sim.fixture.batchRequests.length,batchCount+1);
+ assert.deepStrictEqual(sim.fixture.batchRequests.at(-1).profiles,['one','two']);
+ vm.runInContext("updateProfiles(['default','one','two'],[{name:'one',phase:'idle',instance:'15'},{name:'two',phase:'idle',instance:'16'}])",context);
+ assert(vm.runInContext("batchInputs.get('one').checked&&batchInputs.get('two').checked",context));
+ optsBatchRejectTest(sim);
+ await vm.runInContext('refreshLive()',context);
+ const live=elements.get('batchLive').options;
+ assert.strictEqual(live.length,2);
+ const liveDetails=live[0].children[0];
+ assert(liveDetails.children[0].textContent.includes('失败')&&liveDetails.children[0].textContent.includes('timed out'));
+ assert(liveDetails.children[1].textContent.includes('PID 4321'));
+ assert(live[0].className.includes('is-failed'));
+ liveDetails.open=true;liveDetails.ontoggle();await new Promise(setImmediate);
+ const liveLiRef=elements.get('batchLive').options[0];
+ assert(liveDetails.children[1].textContent.includes('relay started'));
+ liveBatch.rows[0].message='Command timed out again';
+ await vm.runInContext('refreshLive()',context);await new Promise(setImmediate);
+ assert.strictEqual(elements.get('batchLive').options[0],liveLiRef);
+ assert.strictEqual(liveDetails.open,true);
+ assert(liveDetails.children[1].textContent.includes('Command timed out again'));
+ await vm.runInContext('refreshProcesses()',context);
+ assert(elements.get('processList').textContent.includes('4321'));
+ await elements.get('copyDiagnostics').onclick();
+ assert(sim.fixture.copied.includes('RouteReplay 诊断信息')&&sim.fixture.copied.includes('relay started'));
+ // Busy simulation blocks mode switch
+ vm.runInContext("state({phase:'simulation',busy:true,message:'running',steps:{},config:{km:2.1},resolved_instance:'15'})",context);
+ assert.strictEqual(elements.get('modeSwitch').disabled,true);
+ assert(elements.get('modeSwitch').textContent.includes('禁止切换'));
+ const beforeHref=sim.location.href;await elements.get('modeSwitch').onclick();
+ assert.strictEqual(sim.location.href,beforeHref);
+ vm.runInContext("state({phase:'idle',busy:false,message:'Idle',steps:{},config:null,resolved_instance:'15'})",context);
+ assert.strictEqual(elements.get('modeSwitch').disabled,false);
+ await elements.get('modeSwitch').onclick();
+ assert(sim.location.href.includes('profile=one')&&sim.location.href.includes('mode=debug'));
+ // Debug config mode
+ const dbg=panel({search:'?profile=one&mode=debug',saved:{values:{km:'2.1',pace:'4:10',deviation:'0',ramp:'0',loop:'true',direction:'0',instance:'',mumu_home:'F:\\MuMu',sports_version:'1.2.1',preset:''},flags:{random_start:true,orientation:false,automatic:true,fast:true},points:[[30.51,114.4],[30.52,114.41]]}});
+ await new Promise(setImmediate);
+ assert(dbg.bodyClasses.has('mode-debug'));
+ dbg.elements.get('km').value='4.8';dbg.elements.get('pace').value='7:23';dbg.elements.get('instance').value='16';dbg.elements.get('automatic').checked=true;
+ dbg.listeners.input({target:{id:'pace'}});await vm.runInContext('saveSettingsNow()',dbg.context);
+ assert.strictEqual(dbg.fixture.saved.values.km,'4.8');assert.strictEqual(dbg.fixture.saved.values.pace,'7:23');assert.strictEqual(dbg.fixture.saved.values.instance,'16');
+ assert(!('token'in dbg.fixture.saved));
+ dbg.elements.get('savedProfiles').value='two';await dbg.elements.get('savedProfiles').onchange();
+ assert(dbg.location.href.includes('profile=two')&&dbg.location.href.includes('mode=debug'));
+ vm.runInContext("restore({...config(),sports_version:undefined})",dbg.context);
+ assert.strictEqual(dbg.elements.get('sports_version').value,'1.2.1');
+ vm.runInContext("updateProfiles(['default','one','two'],[{name:'one',phase:'simulation',busy:true,instance:'15'},{name:'two',phase:'idle',instance:'16'}])",dbg.context);
+ assert.strictEqual(vm.runInContext('debugLocked',dbg.context),true);
+ const savedSnapshot=JSON.stringify(dbg.fixture.saved);
+ dbg.elements.get('km').value='9';dbg.listeners.input({target:{id:'km'}});await vm.runInContext('saveSettingsNow()',dbg.context);
+ assert.strictEqual(JSON.stringify(dbg.fixture.saved),savedSnapshot);
+ await dbg.elements.get('modeSwitch').onclick();
+ assert(dbg.location.href.includes('profile=one')&&dbg.location.href.includes('mode=sim'));
+ // Debug mode: conflict detection still works
+ const dbg2=panel({search:'?profile=one&mode=debug',saved:{values:{km:'2.1',pace:'4:10',deviation:'0',ramp:'0',loop:'true',direction:'0',instance:'',mumu_home:'',sports_version:'1.2.1',preset:''},flags:{random_start:true,orientation:false,automatic:true,fast:true},points:[[30.51,114.4],[30.52,114.41]]}});
+ await new Promise(setImmediate);
+ dbg2.fixture.revision=5;dbg2.elements.get('km').value='9';dbg2.listeners.input({target:{id:'km'}});
+ await assert.rejects(vm.runInContext('saveSettingsNow()',dbg2.context),/其他窗口/);
+ await dbg2.elements.get('loadSettings').onclick();
+ assert.strictEqual(dbg2.elements.get('km').value,'2.1');
+ assert(!dbg2.requests.some(r=>r.url.startsWith('/api/latest-compat?')||r.url.startsWith('/api/start?')||r.url.startsWith('/api/new?')));
+ console.log('Panel passed: mode gate, sim/debug separation, direct profile open, last-used instance display, defaults, live monitor refresh/preserve, process/diagnostic copy, mode-switch guard and debug lock.');
+}
+function optsBatchRejectTest(sim){
+ sim.fixture.batchMode='reject';
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

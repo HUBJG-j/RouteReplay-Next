@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "builds": {
+    "d6c1cd7800a51fdeb54df12d76bdc13640ff5e31d7bdda30ab9e3633c1df1418": {
+      "version": "6.8.14.0 Android 12",
+      "evidence": "Original supported renderer."
+    },
+    "3a05e0b02d856536beeae284fbd9104b15d6b85dd636d7e8934aa72042fb62c7": {
+      "version": "6.8.19.0 / 6.8.21.0 Android 12",
+      "evidence": "Official updater and valid NetEase signature; all seven PE sections, section RVAs and image size identical to the 6.8.14 renderer. GNSS/sensor offsets and ABI unchanged. Recomputed on installed MuMu 6.8.21.0: renderer size 13903864 bytes and full SHA256 unchanged; no new offsets assumed.",
+      "host_versions_verified": [
+        "6.8.19.0",
+        "6.8.21.0"
+      ]
+    }
+  }
+}

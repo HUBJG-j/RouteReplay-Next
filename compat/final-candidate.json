@@ -1,0 +1,7 @@
+{
+  "sha256": "4df66aae4feb1bc41533cf2941ff035f6ba65f2c3be6ad2ce5257e3092b363a3",
+  "bytes": 14776,
+  "stage": "/data/local/mumu-ptrace-stage",
+  "snapshot": "compat/shim/libmumucompat.so",
+  "scope": "blank Android15 VM7 only"
+}
