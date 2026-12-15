@@ -185,7 +185,9 @@ def make_server(root, data_dir, port=0):
                 except Exception as exc:
                     self.respond(400, {'error': str(exc)})
                 return
-            resources = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'application/javascript; charset=utf-8')}
+            resources = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'application/javascript; charset=utf-8'),
+                         '/favicon.ico': ('favicon.ico', 'image/x-icon'), '/icon.png': ('icon.png', 'image/png'),
+                         '/icon.ico': ('favicon.ico', 'image/x-icon')}
             if path not in resources:
                 self.respond(404, {'error': '文件不存在'}); return
             leaf, mime = resources[path]
