@@ -13,5 +13,6 @@
   - 实时监视 UI 优化：状态色边卡片、摘要条、可展开详情、展开状态与诊断日志刷新保持。
 - **MuMu 实例命名**：现有实例 15→`profile_a`、16→`profile_b`；新建 MuMu 实例时自动按当前配置名执行 `rename --name <配置名>`。
 - **启动窗口**：`.\Start.cmd` 调用运行版的 `launch.py`，以 Chrome/Edge 独立应用窗口（`--app` + 独立 `user-data-dir`，无标签栏/地址栏）打开控制台。
+- **桌面图标**：`assets\route-replay.ico`（由 `assets\route-replay.png` 生成多尺寸 .ico）；桌面快捷方式 `路线回放.lnk` 指向 `pythonw.exe` + `launch.py`，无控制台黑窗。
 - **验证**：Python `143` 项通过（`1` skip）；`node test\test_panel.cjs` 通过；headless Chrome 核对模式门 / 模拟 / 调试三视图。
 - **说明**：默认 `default` 为程序内置空白配置；旧版 0.8.19 保留原样。
