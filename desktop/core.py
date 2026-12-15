@@ -26,7 +26,6 @@ OWN = 'lab.route.replay'
 SCHOOL_URL = 'http://petzjk.hust.edu.cn/cgapp-server/uploads/version/%E5%8D%8E%E4%B8%AD%E5%A4%A7%E4%BD%93%E8%82%B264%E4%BD%8D.apk'
 SCHOOL_HASH = 'f2a2b88c081bbb71a29e435fcd1f183d407fa64b896308678978aa7acb570590'
 INSTALLER_URL = 'https://mumu.nie.netease.com/api/dl/win?channel=gwwin'
-DEFAULT_INSTANCE_NAME = '回放实例'
 ACTIVE = {'starting', 'running'}
 _INSTANCE_LOCK = threading.RLock()
 _INSTANCE_OWNERS = {}
@@ -500,7 +499,8 @@ class Workflow:
         if len(created) != 1:
             raise RuntimeError('未能确认新实例编号，请在参数面板明确选择实例')
         self.index = str(created[0]['index'])
-        self.cli('rename', '--vmindex', self.index, '--name', DEFAULT_INSTANCE_NAME, timeout=30)
+        # 新实例默认以当前 RouteReplay 配置名命名，便于在 MuMu 管理器中辨认。
+        self.cli('rename', '--vmindex', self.index, '--name', self.profile, timeout=30)
 
     def remembered_instance(self, devices):
         remembered = self.state.get('resolved_instance', '')
