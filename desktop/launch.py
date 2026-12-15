@@ -15,14 +15,7 @@ VERSION='0.9.0'
 LOCAL_HTTP=urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def open_browser(url):
-    try:
-        if webbrowser.open(url):
-            return True
-    except (NotImplementedError, OSError):
-        pass
-    # Some embedded Windows runtimes lack os.startfile. Use a local browser
-    # executable directly, with an argument list and without a command shell.
+def browser_executables():
     locations=[Path(os.environ.get('ProgramFiles','C:/Program Files')),
                Path(os.environ.get('ProgramFiles(x86)','C:/Program Files (x86)')),
                Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'AppData'/'Local')))]
@@ -30,13 +23,44 @@ def open_browser(url):
         for relative in ('Google/Chrome/Application/chrome.exe','Microsoft/Edge/Application/msedge.exe'):
             executable=base/relative
             if executable.is_file():
-                try:
-                    subprocess.Popen([str(executable),url],stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-                                     creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-                    return True
-                except OSError:
-                    continue
+                yield executable
+
+
+def open_browser(url, state_dir=None):
+    # Prefer a dedicated app-style window (no tabs/address bar) with its own
+    # profile under the state directory, so the console feels like a standalone
+    # desktop window and stays separate from the user's normal browser windows.
+    profile=(Path(state_dir) if state_dir else Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'AppData'/'Local')))/'RouteReplay'/'desktop')/'app-window-profile'
+    try:
+        profile.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        profile=None
+    for executable in browser_executables():
+        try:
+            arguments=[str(executable),'--app='+url,'--no-first-run','--no-default-browser-check',
+                       '--disable-features=Translate','--window-size=1440,1040']
+            if profile is not None:
+                arguments.append('--user-data-dir='+str(profile))
+            subprocess.Popen(arguments,stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            return True
+        except OSError:
+            continue
+    try:
+        if webbrowser.open(url):
+            return True
+    except (NotImplementedError, OSError):
+        pass
+    # Some embedded Windows runtimes lack os.startfile. Use a local browser
+    # executable directly, with an argument list and without a command shell.
+    for executable in browser_executables():
+        try:
+            subprocess.Popen([str(executable),url],stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                             creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            return True
+        except OSError:
+            continue
     return False
 
 
@@ -99,8 +123,8 @@ def main():
             raise RuntimeError('Local control panel readiness timed out.')
     if args.no_browser:
         print(json.dumps({'ready':True,'version':VERSION,'port':ready['port']}))
-    elif not open_browser(ready['url']):
-        raise RuntimeError('The default browser could not be opened.')
+    elif not open_browser(ready['url'], data):
+        raise RuntimeError('The control panel window could not be opened.')
 
 
 if __name__=='__main__':

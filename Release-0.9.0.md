@@ -9,4 +9,5 @@
 - 默认值：体育应用 1.2.1、目标公里数 2.1、配速 4:10。
 - 实时监视 UI 优化（状态色卡片/摘要/展开保持）。
 - 后端版本号 0.9.0；新增运行时位于 `..\RouteReplay-Next-Runtime`。
+- 启动方式改为独立应用窗口（Chrome/Edge `--app` + 独立 user-data-dir，窗口尺寸 1440×1040），无浏览器标签栏/地址栏；`.\Start.cmd` 可直接启动该窗口。
 - 新建 MuMu 实例自动以当前 RouteReplay 配置名命名（如 profile_a、profile_b）；现有 MuMu 实例 15→profile_a、16→profile_b。

@@ -1,15 +1,13 @@
 @echo off
 setlocal
 set "PYTHONUTF8=1"
-cd /d "%~dp0"
-if exist "%~dp0runtime\python\python.exe" goto portable
-if exist "..\RouteReplay\versions\0.8.10\desktop\launch.py" if exist "..\RouteReplay\Start.cmd" goto installed
-echo Portable Python is missing. Extract the complete ZIP first.
-pause
-exit /b 1
-:installed
-call "..\RouteReplay\Start.cmd"
-exit /b %errorlevel%
-:portable
-"%~dp0runtime\python\python.exe" -B "%~dp0desktop\launch.py"
+set "RUNTIME=..\RouteReplay-Next-Runtime"
+set "ROUTE_PYTHON=..\RouteReplay-Next-Runtime\versions\0.9.0\runtime\python\python.exe"
+if not exist "%RUNTIME%\versions\0.9.0\desktop\launch.py" (
+  echo Runtime folder not found: %RUNTIME%
+  pause
+  exit /b 1
+)
+if not exist "%ROUTE_PYTHON%" set "ROUTE_PYTHON=python"
+"%ROUTE_PYTHON%" -B "%RUNTIME%\versions\0.9.0\desktop\launch.py" --state-dir "%RUNTIME%\data"
 if errorlevel 1 pause
