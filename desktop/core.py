@@ -35,6 +35,7 @@ _ADB_PROTOCOLS = {}
 _ADB_PORT = 5037
 _MANAGER_LOCK = threading.Lock()
 _MUMU_CLI_LOCK = threading.RLock()
+HELPER_ATTEMPTS = 4
 
 
 def _adb_version():
@@ -744,6 +745,92 @@ class Workflow:
                     raise RuntimeError(name+' 意外退出：'+err_text[-1000:])
             self.wait(2)
 
+    def guest_boot_id(self):
+        try:
+            result=self.adb('shell','cat','/proc/sys/kernel/random/boot_id',check=False,timeout=8)
+            return result.stdout.strip() if result.returncode==0 else ''
+        except (OSError,subprocess.SubprocessError):
+            return ''
+
+    @staticmethod
+    def helper_failure_retryable(error):
+        text=str(error)
+        if any(token in text for token in ('COMPAT_TARGET_TERMINATED','COMPAT_ATTACH_FAILED','COMPAT_ALREADY_ATTEMPTED','COMPAT_TARGET_CHANGED')):
+            return True
+        return 'COMPAT_HELPER_FAILED' in text and ('No such process' in text or 'signal 9' in text or 'target process' in text)
+
+    def wait_for_sports_home(self, ui, first_snapshot=None, step_name='login',
+                             waiting_message='请在模拟器中完成登录/权限提示并回到“开始锻炼”首页；检测成功后自动继续。不读取或保存密码。'):
+        from automation import find_control, nodes
+        from startup import StartupError
+        deadline = time.monotonic()+1800
+        read_failures = 0
+        while True:
+            self.check()
+            self.step(step_name, 'waiting', waiting_message)
+            try:
+                xml = first_snapshot if first_snapshot is not None else ui.snapshot()
+                first_snapshot = None
+                # Validate before treating the dump as an application state.
+                nodes(xml)
+                read_failures = 0
+            except (OSError,subprocess.SubprocessError,RuntimeError):
+                read_failures += 1
+                if read_failures >= 3:
+                    raise StartupError('体育应用页面连续不可读取；请检查应用是否退出或崩溃，未开始桥接或模拟。')
+                self.wait(1); continue
+            if find_control(xml, ids=(SPORTS+':id/btn_finish',)):
+                self.state['preserve_instance']=True; self.save()
+                raise RuntimeError('原应用已有运动未处理，不会重复起跑')
+            if find_control(xml, texts=('开始锻炼',)):
+                return
+            if time.monotonic() > deadline:
+                raise RuntimeError('等待登录超时。完成登录后点击继续')
+            self.wait(2)
+
+    def reopen_sports_home(self):
+        sys.path.insert(0, str(self.root/'mumu'))
+        from automation import AdbUI
+        from startup import wait_readable_startup
+        def invoke(*args, timeout=10):
+            result=run(args, timeout, check=False, tracker=self.tracker, stage=self.stage())
+            if result.returncode:
+                raise subprocess.CalledProcessError(result.returncode,args,output=result.stdout,stderr=result.stderr)
+            return result.stdout.strip()
+        # Attempt markers are bound to a PID. Close the old process so the retry
+        # always injects a fresh sports-app process instead of reusing it.
+        self.adb('shell','am','force-stop',SPORTS,check=False,timeout=10)
+        self.wait(1)
+        ui=AdbUI(Path(self.home)/'nx_main/adb.exe', self.serial, invoke)
+        try:
+            ui.launch()
+            first_snapshot=wait_readable_startup(ui,self.check,lambda text:self.step('bridges','running',text),sleep=self.wait)
+            self.wait_for_sports_home(ui, first_snapshot, step_name='bridges',
+                waiting_message='兼容辅助注入失败；正在重新打开体育应用并等待“开始锻炼”首页。如出现登录页请手动登录。')
+        finally:
+            ui.close()
+
+    def start_helper_bridge(self, attempts=HELPER_ATTEMPTS):
+        if self.state.get('start_command_sent'):
+            raise RuntimeError('起跑命令已发送；不会重新打开应用或重试辅助注入')
+        boot_before=self.guest_boot_id()
+        for attempt in range(1,attempts+1):
+            try:
+                self.start_bridge('helper','Start-HustGpsTest.ps1')
+                return
+            except Exception as error:
+                if attempt>=attempts or not self.helper_failure_retryable(error):
+                    raise
+                boot_after=self.guest_boot_id()
+                if not boot_before or boot_after!=boot_before:
+                    raise RuntimeError('Android实例在辅助注入期间重启或 ADB 中断，未发送起跑命令；请等待实例稳定后点击“开始新一次”。') from error
+                self.state['bridges_started']=[name for name in self.state.get('bridges_started',[]) if name!='helper']
+                self.save()
+                self.tracker.event('helper_retry',attempt=attempt+1,reason=str(error)[:300])
+                self.step('bridges','running',f'辅助注入失败，体育应用进程被系统终止；正在重新打开体育应用并重试（{attempt+1}/{attempts}）…')
+                self.wait(1)
+                self.reopen_sports_home()
+
     def execute(self):
         self.manage_exit=False
         try:
@@ -858,31 +945,7 @@ class Workflow:
             try:
                 ui.launch()
                 first_snapshot=wait_readable_startup(ui,self.check,lambda text:self.step('login','running',text),sleep=self.wait)
-                deadline = time.monotonic()+1800
-                read_failures=0
-                while True:
-                    self.check()
-                    self.step('login', 'waiting', '请在模拟器中完成登录/权限提示并回到“开始锻炼”首页；检测成功后自动继续。不读取或保存密码。')
-                    try:
-                        xml = first_snapshot if first_snapshot is not None else ui.snapshot()
-                        first_snapshot=None
-                        # Validate before treating the dump as an application state.
-                        from automation import nodes
-                        nodes(xml)
-                        read_failures=0
-                    except (OSError,subprocess.SubprocessError,RuntimeError):
-                        read_failures+=1
-                        if read_failures>=3:
-                            raise StartupError('体育应用页面连续不可读取；请检查应用是否退出或崩溃，未开始桥接或模拟。')
-                        self.wait(1);continue
-                    if find_control(xml, ids=(SPORTS+':id/btn_finish',)):
-                        self.state['preserve_instance']=True; self.save()
-                        raise RuntimeError('原应用已有运动未处理，不会重复起跑')
-                    if find_control(xml, texts=('开始锻炼',)):
-                        break
-                    if time.monotonic() > deadline:
-                        raise RuntimeError('等待登录超时。完成登录后点击继续')
-                    self.wait(2)
+                self.wait_for_sports_home(ui, first_snapshot, step_name='login')
             finally:
                 ui.close()
             self.step('login', 'done', '已识别登录后的首页，跳过输入账号密码')
@@ -892,7 +955,7 @@ class Workflow:
             if config['sports_version']=='1.2.1' and not config['automatic']:
                 self.step('bridges', 'done', '定位中继已就绪；请自行在体育应用内开始和结束运动')
             else:
-                self.start_bridge('helper', 'Start-HustGpsTest.ps1')
+                self.start_helper_bridge()
                 self.step('bridges', 'done', '两项桥接已达到 Ready')
             self.check()
             self.state['location_access']=self.ensure_location_ready()
