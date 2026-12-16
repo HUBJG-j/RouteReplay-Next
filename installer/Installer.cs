@@ -95,7 +95,7 @@ Remove-Item -LiteralPath (Join-Path $programs '路线回放.lnk') -Force
 Remove-Item -LiteralPath (Join-Path $programs '卸载路线回放.lnk') -Force
 Remove-Item -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RouteReplay' -Recurse -Force
 Start-Process cmd.exe -WindowStyle Hidden -ArgumentList '/c', ('timeout /t 2 /nobreak >nul & rmdir /s /q ""' + $root + '""')
-@";
+";
       File.WriteAllText(Path.Combine(dest, "Uninstall.ps1"), script, new UTF8Encoding(true));
     }
 
