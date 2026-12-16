@@ -96,7 +96,7 @@ Interceptor.attach(renderer.base.add(0xefae0), {
     }
 });
 
-// Verified serializer ABI for the fingerprinted MuMu 6.8.14 / 6.8.19 renderer:
+// Verified serializer ABI for the fingerprinted MuMu 6.8.14 / 6.8.19 / 6.8.21 / 6.8.23 renderer:
 // int serialize(int sensorId, const char* format, char* output), output capacity 128.
 // Replacing only the serialized output leaves the original sensor state intact.
 Interceptor.attach(renderer.base.add(0x13a890), {

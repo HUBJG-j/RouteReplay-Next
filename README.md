@@ -1,4 +1,4 @@
-# RouteReplay（路线回放）1.0.0
+# RouteReplay（路线回放）1.0.1
 
 > **免责声明｜仅供学习与授权测试**
 >
@@ -12,7 +12,7 @@ Windows 电脑端控制台：在本机 MuMu 模拟器的 Android 12 实例中，
 
 ## 下载安装
 
-1. 打开 [Releases](https://github.com/HUBJG-j/RouteReplay-Next/releases) 下载 `RouteReplay-1.0.0-Setup.exe`。
+1. 打开 [Releases](https://github.com/HUBJG-j/RouteReplay-Next/releases) 下载 `RouteReplay-1.0.1-Setup.exe`。
 2. 双击安装，选择安装目录（默认 `%LOCALAPPDATA%\Programs\RouteReplay`）。
 3. 安装完成后双击桌面「路线回放」。
 
@@ -25,12 +25,12 @@ Windows 电脑端控制台：在本机 MuMu 模拟器的 Android 12 实例中，
 - **两种模式**：启动模拟模式只运行、参数只读；调试配置模式只编辑，运行中自动锁定配置修改。
 - **多配置隔离**：每个配置绑定独立实例，支持批量勾选启动和实时监视。
 - **自动流程**：Android 12 启动适配、APK 检查、登录首页等待、定位授权、中继/辅助 Ready、路线起跑、结束确认。
-- **自动恢复**：helper 注入失败有限重试、连续 attach 失败自动冷重启实例一次、数据获取失败页重试、relay 定位命令重试、ADB 状态查询重试。
+- **自动恢复**：helper 注入失败有限重试、连续 attach 失败自动冷重启实例一次、数据获取失败页重试、relay 定位命令重试、ADB 状态查询重试；MuMu 6.8.23 更新后自动修复体育应用 arm64 ABI。
 - **安全边界**：不自动登录、不自动同意协议、不自动重复起跑/提交；状态不确定时保留实例并要求人工确认。
 
 ## 版本要求与限制
 
-- MuMu 模拟器 6.8.21（兼容 6.8.19/6.8.21 的 Android 12 组件）。
+- MuMu 模拟器 6.8.14 / 6.8.19 / 6.8.21 / 6.8.23（Android 12 组件）；1.0.1 新增对 6.8.23.0 的适配。
 - 路线回放仅支持 Android 12 实例；Android 15 实例不在回放支持范围内。
 - 体育应用默认 1.2.1（同时保留 1.1.0 选项）。
 
@@ -49,6 +49,9 @@ node test\test_panel.cjs
 
 无法确认测试数据与正式系统隔离时，请勿运行。
 
-## 历史版本说明
+## 版本说明
+
+- 1.0.1：新增 MuMu 6.8.23.0 Android 12 支持（新 renderer 指纹、仅放宽适配，不改 GNSS 偏移）。
+- 1.0.0：首个公开完整安装版。
 
 0.8.x / 0.9.0 的历史改动保留在仓库中的 `Release-*.md` 与 `docs/` 相关文件中。

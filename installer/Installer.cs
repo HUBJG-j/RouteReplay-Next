@@ -8,16 +8,16 @@ using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("RouteReplay 1.0.0 Installer")]
-[assembly: AssemblyDescription("RouteReplay 1.0.0 完整安装程序")]
+[assembly: AssemblyTitle("RouteReplay 1.0.1 Installer")]
+[assembly: AssemblyDescription("RouteReplay 1.0.1 完整安装程序")]
 [assembly: AssemblyProduct("RouteReplay")]
 [assembly: AssemblyCompany("RouteReplay")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 
 namespace RouteReplaySetup {
   static class Program {
-    public const string AppVersion = "1.0.0";
+    public const string AppVersion = "1.0.1";
     public static string DefaultDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "RouteReplay");
 
     [STAThread]
@@ -51,8 +51,9 @@ namespace RouteReplaySetup {
 
   class Installer {
     public static string IconPath(string dest) { return Path.Combine(dest, "RouteReplay.ico"); }
-    public static string Pythonw(string dest) { return Path.Combine(dest, @"versions\1.0.0\runtime\python\pythonw.exe"); }
-    public static string LaunchScript(string dest) { return Path.Combine(dest, @"versions\1.0.0\desktop\launch.py"); }
+    public static string VersionDir(string dest) { return Path.Combine(dest, "versions\\" + Program.AppVersion); }
+    public static string Pythonw(string dest) { return Path.Combine(VersionDir(dest), @"runtime\python\pythonw.exe"); }
+    public static string LaunchScript(string dest) { return Path.Combine(VersionDir(dest), @"desktop\launch.py"); }
     public static string DataDir(string dest) { return Path.Combine(dest, "data"); }
 
     public static void Install(string dest, bool shortcuts, Action<string,int> progress) {
@@ -116,7 +117,7 @@ Start-Process cmd.exe -WindowStyle Hidden -ArgumentList '/c', ('timeout /t 2 /no
       string desktop=Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
       string programs=Environment.GetFolderPath(Environment.SpecialFolder.Programs);
       string args="-B \"" + LaunchScript(dest) + "\" --state-dir \"" + DataDir(dest) + "\"";
-      string work=Path.Combine(dest, @"versions\1.0.0");
+      string work=VersionDir(dest);
       CreateShortcut(Path.Combine(desktop, "路线回放.lnk"), Pythonw(dest), args, work, IconPath(dest), "路线回放 1.0.0");
       CreateShortcut(Path.Combine(programs, "路线回放.lnk"), Pythonw(dest), args, work, IconPath(dest), "路线回放 1.0.0");
       CreateShortcut(Path.Combine(programs, "卸载路线回放.lnk"), "powershell.exe", "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + Path.Combine(dest, "Uninstall.ps1") + "\"", dest, IconPath(dest), "卸载路线回放");
@@ -138,7 +139,7 @@ Start-Process cmd.exe -WindowStyle Hidden -ArgumentList '/c', ('timeout /t 2 /no
     public static void Launch(string dest) {
       string args="-B \"" + LaunchScript(dest) + "\" --state-dir \"" + DataDir(dest) + "\"";
       ProcessStartInfo info=new ProcessStartInfo(Pythonw(dest), args);
-      info.WorkingDirectory=Path.Combine(dest, @"versions\1.0.0");
+      info.WorkingDirectory=VersionDir(dest);
       info.UseShellExecute=false;
       Process.Start(info);
     }
@@ -149,13 +150,13 @@ Start-Process cmd.exe -WindowStyle Hidden -ArgumentList '/c', ('timeout /t 2 /no
     bool busy=false;
 
     public SetupForm() {
-      Text="路线回放 1.0.0 安装程序";
+      Text="路线回放 " + Program.AppVersion + " 安装程序";
       FormBorderStyle=FormBorderStyle.FixedDialog;
       MaximizeBox=false; MinimizeBox=true; StartPosition=FormStartPosition.CenterScreen;
       ClientSize=new Size(620, 390);
       Font=new Font("Microsoft YaHei UI", 9F);
       BackColor=Color.White;
-      Label title=new Label(); title.Text="路线回放 1.0.0"; title.Font=new Font("Microsoft YaHei UI", 16F, FontStyle.Bold); title.AutoSize=true; title.Location=new Point(24, 18); Controls.Add(title);
+      Label title=new Label(); title.Text="路线回放 " + Program.AppVersion; title.Font=new Font("Microsoft YaHei UI", 16F, FontStyle.Bold); title.AutoSize=true; title.Location=new Point(24, 18); Controls.Add(title);
       Label desc=new Label(); desc.Text="整体安装包：包含电脑端控制台、便携 Python、Frida 组件、Android 12 启动适配与 APK。\n需要本机已安装 MuMu 模拟器并准备 Android 12 实例；账号登录在体育应用内手动完成。"; desc.AutoSize=false; desc.Size=new Size(568, 54); desc.Location=new Point(26, 62); Controls.Add(desc);
       Label label=new Label(); label.Text="安装目录"; label.AutoSize=true; label.Location=new Point(26, 132); Controls.Add(label);
       pathBox=new TextBox(); pathBox.Text=Program.DefaultDir; pathBox.Location=new Point(26, 156); pathBox.Size=new Size(486, 26); Controls.Add(pathBox);
@@ -193,7 +194,7 @@ Start-Process cmd.exe -WindowStyle Hidden -ArgumentList '/c', ('timeout /t 2 /no
         });
         status.Text="安装完成。"; progress.Value=100;
         Application.DoEvents();
-        MessageBox.Show(this, "路线回放 1.0.0 已安装到：\n" + Path.GetFullPath(dest) + "\n\n桌面快捷方式「路线回放」已创建。", "安装完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        MessageBox.Show(this, "路线回放 " + Program.AppVersion + " 已安装到：\n" + Path.GetFullPath(dest) + "\n\n桌面快捷方式「路线回放」已创建。", "安装完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
         if (launchBox.Checked) { try { Installer.Launch(dest); } catch (Exception ex) { MessageBox.Show(this, "启动失败：" + ex.Message + "\n可双击桌面快捷方式重试。", "路线回放", MessageBoxButtons.OK, MessageBoxIcon.Warning); } }
         Close();
       } catch (Exception ex) {

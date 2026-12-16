@@ -12,6 +12,13 @@
         "6.8.19.0",
         "6.8.21.0"
       ]
+    },
+    "d472cd6b4315a5d744676dff2b45f8448775ecc3841953c1d12b843fc8744946": {
+      "version": "6.8.23.0 Android 12",
+      "evidence": "Official MuMu 6.8.23.0 update (main 1.8.23.6317, Android 12 engine 12.8.23.6318). Renderer size 13903864 bytes and PE section layout unchanged; GGA/RMC/orientation string RVAs and NMEA/sensor function prologues verified unchanged. Guest libnb.so and libhoudini.so hashes unchanged; Android 12 startup adapter applied and default network restored. Live relay test emitted 4 GNSS fixes; live helper attached and reached Ready; sports app required an arm64 ABI reinstall (auto-handled by the workflow) then launched to home.",
+      "host_versions_verified": [
+        "6.8.23.0"
+      ]
     }
   }
 }

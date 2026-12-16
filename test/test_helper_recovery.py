@@ -116,4 +116,13 @@ class StatusQueryTests(unittest.TestCase):
         self.assertTrue(wf.state.get('preserve_instance'))
         self.assertTrue(wf.state.get('remote_status_unknown'))
 
+
+class MuMuCompatibilityTests(unittest.TestCase):
+    def test_renderer_6823_is_allowlisted(self):
+        import json
+        manifest=json.loads((ROOT/'mumu'/'renderer-builds.json').read_text(encoding='utf-8'))
+        entry=manifest['builds']['d472cd6b4315a5d744676dff2b45f8448775ecc3841953c1d12b843fc8744946']
+        self.assertIn('6.8.23.0', entry['version'])
+        self.assertIn('6.8.23.0', entry['host_versions_verified'])
+
 if __name__=='__main__':unittest.main()

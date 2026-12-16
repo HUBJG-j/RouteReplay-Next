@@ -542,7 +542,7 @@ class Workflow:
                 try:
                     # FLAG_RECEIVER_FOREGROUND (0x10000000) routes the status query
                     # around a stalled background broadcast queue (observed on MuMu
-                    # 6.8.21 right after user unlock).
+                    # 6.8.21/6.8.23 right after user unlock).
                     text = self.adb('shell', 'am', 'broadcast', '-f', '0x10000020', '-n', OWN+'/.DesktopStatusReceiver', timeout=10).stdout
                 except subprocess.TimeoutExpired:
                     # Retry only this read, and only if the guest shell still responds.

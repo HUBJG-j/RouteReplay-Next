@@ -46,7 +46,7 @@ CREATE_NO_WINDOW = 0x08000000
 ROUTE_REASON = (
     'Android 15 route/GNSS bridge is not supported by the existing 0.8.7 '
     'console: mumu/gnss.js hardcodes libRenderer.dll offsets verified only on '
-    'MuMu 6.8.14/6.8.19 Android 12; mumu/renderer-builds.json contains only '
+    'MuMu 6.8.14-6.8.23 Android 12; mumu/renderer-builds.json contains only '
     'Android 12 renderer hashes; MuMuHost.ps1 Get-RouteRendererBuild reads '
     'nx_device/12.0/device/libRenderer.dll; mumu/relay.py requires '
     'android_version 12.0 and ro.build.version.release 12; desktop/core.py '

@@ -1,4 +1,4 @@
-import argparse, hashlib, json, os, shutil, subprocess, sys, zipfile
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, zipfile
 from pathlib import Path
 
 REPO=Path(__file__).resolve().parents[1]
@@ -54,7 +54,7 @@ def main():
             d=json.loads(distj.read_text(encoding='utf-8')); d['version']=version; d['release_status']='1.0.0 complete public release'; distj.write_text(json.dumps(d,ensure_ascii=False,indent=2),encoding='utf-8')
         except Exception as e: print('distribution.json update skipped:',e)
     # Top-level files in the install root
-    for name in ('使用教程.md','README.md','Release-1.0.0.md'):
+    for name in ('使用教程.md','README.md',f'Release-{version}.md'):
         shutil.copy2(REPO/name, staging/name)
     shutil.copy2(REPO/'assets'/'route-replay.ico', staging/'RouteReplay.ico')
     root_start=('@echo off\r\nsetlocal\r\nset "PYTHONUTF8=1"\r\nset "ROOT=%~dp0"\r\nset "ROUTE_PYTHON=%ROOT%versions\\'+version+'\\runtime\\python\\python.exe"\r\ncd /d "%ROOT%versions\\'+version+'"\r\n"%ROUTE_PYTHON%" -B "%ROOT%versions\\'+version+'\\desktop\\launch.py" --state-dir "%ROOT%data"\r\nif errorlevel 1 pause\r\n')
@@ -77,7 +77,14 @@ def main():
     fw=Path(CSC).parent
     cmd=[CSC,'/nologo','/target:winexe','/codepage:65001','/optimize+','/win32icon:'+str(staging/'RouteReplay.ico'),'/out:'+str(out),'/resource:'+str(payload)+',payload.zip']
     cmd += ['/r:'+str(fw/r) for r in refs]
-    cmd += [str(REPO/'installer'/'Installer.cs')]
+    src=(REPO/'installer'/'Installer.cs').read_text(encoding='utf-8')
+    src=re.sub(r'AppVersion = "[^"]+"', 'AppVersion = "'+version+'"', src)
+    src=re.sub(r'AssemblyTitle\("RouteReplay [^"]+"\)', 'AssemblyTitle("RouteReplay '+version+' Installer")', src)
+    src=re.sub(r'AssemblyDescription\("RouteReplay [^"]+"\)', 'AssemblyDescription("RouteReplay '+version+' 完整安装程序")', src)
+    src=re.sub(r'AssemblyVersion\("[^"]+"\)', 'AssemblyVersion("'+version+'.0")', src)
+    src=re.sub(r'AssemblyFileVersion\("[^"]+"\)', 'AssemblyFileVersion("'+version+'.0")', src)
+    temp_cs=dist/f'Installer-{version}.cs'; temp_cs.write_text(src,encoding='utf-8')
+    cmd += [str(temp_cs)]
     print('compile installer...',flush=True)
     r=subprocess.run(cmd,capture_output=True,text=True,encoding='utf-8',errors='replace')
     if r.stdout.strip(): print(r.stdout.strip())

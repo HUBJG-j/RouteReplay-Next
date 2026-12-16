@@ -16,7 +16,7 @@ from core import atomic_json
 from runtime_context import runtime_context
 from profiles import Profiles, SettingsConflict
 
-VERSION = '1.0.0'
+VERSION = '1.0.1'
 
 
 LATEST_COMPAT_ACTIONS = {
