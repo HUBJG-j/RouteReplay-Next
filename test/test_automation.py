@@ -255,7 +255,10 @@ class ProtocolTests(unittest.TestCase):
             def monotonic(self): self.now+=4;return self.now
             def sleep(self,t): pass
         relay=self.relay.GpsRelay(Script(),None,2)
-        relay.forward=lambda fix: events.append(("fix",fix[2]))
+        def fake_forward(fix,ack=None):
+            events.append(("fix",fix[2]))
+            if ack: ack()
+        relay.forward=fake_forward
         server,client=socket.socketpair()
         client.settimeout(2)
         errors=[]
@@ -303,7 +306,10 @@ class ProtocolTests(unittest.TestCase):
             def monotonic(self): self.now+=4;return self.now
             def sleep(self,t): pass
         relay=self.relay.GpsRelay(Script(),None,2)
-        relay.forward=lambda fix: events.append("position")
+        def fake_forward(fix,ack=None):
+            events.append("position")
+            if ack: ack()
+        relay.forward=fake_forward
         server,client=socket.socketpair();client.settimeout(2)
         errors=[]
         def serve():

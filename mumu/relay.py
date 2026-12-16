@@ -61,13 +61,22 @@ def locate_vm(mumu, index):
     return cli, f"127.0.0.1:{int(info['adb_port'])}", pids[0], instance
 
 
-def send_position(cli, index, latitude, longitude):
-    response = json.loads(invoke(
-        cli, "control", "--vmindex", index, "tool", "location",
-        "--latitude", f"{latitude:.9f}", "--longitude", f"{longitude:.9f}", timeout=3,
-    ))
-    if response.get("errcode") != 0:
-        raise RuntimeError(f"MuMu location command reported {response!r}")
+def send_position(cli, index, latitude, longitude, attempts=2, timeout=2.0):
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            response = json.loads(invoke(
+                cli, "control", "--vmindex", index, "tool", "location",
+                "--latitude", f"{latitude:.9f}", "--longitude", f"{longitude:.9f}", timeout=timeout,
+            ))
+            if response.get("errcode") == 0:
+                return
+            last_error = RuntimeError(f"MuMu location command reported {response!r}")
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError, ValueError, OSError) as exc:
+            last_error = exc
+        if attempt + 1 < attempts:
+            time.sleep(.1)
+    raise RuntimeError(f"MuMu location command failed: {last_error}")
 
 
 def previous_position(path):
@@ -125,10 +134,14 @@ class GpsRelay:
         elif message["type"] == "error":
             print(message.get("stack", message), flush=True)
 
-    def forward(self, fix):
+    def forward(self, fix, ack=None):
         self.sequence += 1
         self.changed.clear()
         self.script.exports_sync.set_fix(self.sequence, *fix)
+        if ack is not None:
+            # RouteReplay reaches expectAck within 4.5s. A momentarily slow
+            # mumu-cli location call must not consume that whole budget.
+            ack()
         send_position(self.cli, self.index, fix[0], fix[1])
         if not self.changed.wait(1.8) or self.emitted != self.sequence:
             raise RuntimeError(f"GNSS did not emit fix {self.sequence}.")
@@ -196,12 +209,11 @@ class GpsRelay:
                         break
                     fix = parse_fix(line.decode("ascii"))
                     position_touched = True
-                    self.forward(fix)
+                    self.forward(fix, ack=lambda: connection.sendall(b"OK\n"))
                     last_fix = fix
                     sent += 1
                     if fix[2] > 0:
                         moved += 1
-                    connection.sendall(b"OK\n")
             except FlowError as exc:
                 print("Automation stopped: "+exc.code, flush=True)
                 try:
@@ -213,7 +225,10 @@ class GpsRelay:
                     self.script.exports_sync.clear()
                     retain_end_position = flow is not None and flow.may_have_started and not flow.finished
                     if position_touched and baseline is not None and not retain_end_position:
-                        send_position(self.cli, self.index, *baseline)
+                        try:
+                            send_position(self.cli, self.index, *baseline, attempts=2, timeout=5.0)
+                        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                            print(f"Position restore warning: {exc}", flush=True)
                     if retain_end_position:
                         print("Automatic finish not confirmed. Last position retained; inspect the sports app manually. No confirmation will be retried.", flush=True)
                 finally:

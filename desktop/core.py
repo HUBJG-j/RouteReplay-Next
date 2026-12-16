@@ -760,10 +760,12 @@ class Workflow:
         return 'COMPAT_HELPER_FAILED' in text and ('No such process' in text or 'signal 9' in text or 'target process' in text)
 
     def wait_for_sports_home(self, ui, first_snapshot=None, step_name='login',
-                             waiting_message='请在模拟器中完成登录/权限提示并回到“开始锻炼”首页；检测成功后自动继续。不读取或保存密码。'):
+                             waiting_message='请在模拟器中完成登录/权限提示并回到“开始锻炼”首页；检测成功后自动继续。不读取或保存密码。',
+                             timeout=1800):
         from automation import find_control, nodes
         from startup import StartupError
-        deadline = time.monotonic()+1800
+        deadline = time.monotonic()+timeout
+        retry_clicks = 0
         read_failures = 0
         while True:
             self.check()
@@ -784,8 +786,22 @@ class Workflow:
                 raise RuntimeError('原应用已有运动未处理，不会重复起跑')
             if find_control(xml, texts=('开始锻炼',)):
                 return
+            retry_button = find_control(xml, ids=(SPORTS+':id/error_retry_view',))
+            if retry_button is not None:
+                if retry_clicks >= 3:
+                    raise RuntimeError('体育应用停留在“数据获取失败”页面，无法进入“开始锻炼”首页；未发送起跑命令。请检查网络/账号后点击“开始新一次”。')
+                retry_clicks += 1
+                self.step(step_name, 'waiting', f'体育应用数据获取失败，正在自动点击重试（{retry_clicks}/3）…')
+                try:
+                    ui.tap(retry_button)
+                except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+                    raise RuntimeError('体育应用数据获取失败，重试按钮点击失败：'+str(exc)) from exc
+                self.wait(3)
+                continue
             if time.monotonic() > deadline:
-                raise RuntimeError('等待登录超时。完成登录后点击继续')
+                if step_name == 'login':
+                    raise RuntimeError('等待登录超时。完成登录后点击继续')
+                raise RuntimeError('等待体育应用“开始锻炼”首页超时；未发送起跑命令。请检查应用后重试。')
             self.wait(2)
 
     def reopen_sports_home(self):
@@ -806,7 +822,8 @@ class Workflow:
             ui.launch()
             first_snapshot=wait_readable_startup(ui,self.check,lambda text:self.step('bridges','running',text),sleep=self.wait)
             self.wait_for_sports_home(ui, first_snapshot, step_name='bridges',
-                waiting_message='兼容辅助注入失败；正在重新打开体育应用并等待“开始锻炼”首页。如出现登录页请手动登录。')
+                waiting_message='兼容辅助注入失败；正在重新打开体育应用并等待“开始锻炼”首页。如出现登录页请手动登录。',
+                timeout=300)
         finally:
             ui.close()
 
