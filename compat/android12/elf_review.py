@@ -247,7 +247,10 @@ def scan_kw(path, kws):
         print('kw %-16s count=%d' % (kw, d.count(kw.encode() if isinstance(kw, str) else kw)))
 
 if __name__ == '__main__':
-    e = load('runtime/libnb.so')
+    import sys
+    nb_path = sys.argv[1] if len(sys.argv) > 1 else 'runtime/libnb.so'
+    houdini_path = sys.argv[2] if len(sys.argv) > 2 else 'runtime/libhoudini.so'
+    e = load(nb_path)
     dump(e)
     e.syms = dynsyms(e)
     e.relocs = coll_relocs(e)
@@ -268,4 +271,4 @@ if __name__ == '__main__':
         if s and s[5] >= 8 and s[5] <= 4096:
             ptrs(e, sn, s[3], s[5] // (8 if e.is64 else 4), e.relocs)
     print('\n'.join(e.out))
-    scan_kw('runtime/libhoudini.so', ['ptrace', 'ENOSYS', 'NativeBridge', 'libnb.so', 'TracerPid', 'getenv'])
+    scan_kw(houdini_path, ['ptrace', 'ENOSYS', 'NativeBridge', 'libnb.so', 'TracerPid', 'getenv'])

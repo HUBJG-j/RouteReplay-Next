@@ -1,7 +1,7 @@
-param([string]$InputBc,[string]$OutputObject,[string]$Triple)
+param([string]$InputBc,[string]$OutputObject,[string]$Triple,[string]$CompilerDirectory=$env:LLVM_ANDROID_DIR)
 $ErrorActionPreference='Stop'
-$compilerDirectory='.tools\build\android-15'
-$env:PATH=$compilerDirectory+';'+$env:PATH
+if(!$CompilerDirectory){$CompilerDirectory=Join-Path $PSScriptRoot '..\..\.tools\build\android-15'}
+if(Test-Path -LiteralPath $CompilerDirectory){$env:PATH=$CompilerDirectory+';'+$env:PATH}
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;

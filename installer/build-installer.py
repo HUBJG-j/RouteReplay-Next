@@ -16,7 +16,8 @@ def copy_tree(src,dst,skip_dirs=()):
 
 def main():
     ap=argparse.ArgumentParser()
-    ap.add_argument('--runtime',default=r'..\RouteReplay-Next-Runtime\versions\0.9.0')
+    default_runtime=os.environ.get('ROUTEREPLAY_RUNTIME') or str(REPO.parent/'RouteReplay-Next-Runtime'/'versions'/'0.9.0')
+    ap.add_argument('--runtime',default=default_runtime)
     ap.add_argument('--version',default='1.0.0')
     ap.add_argument('--output',default=None)
     args=ap.parse_args()
@@ -27,7 +28,7 @@ def main():
     if staging.exists(): shutil.rmtree(staging)
     vroot=staging/'versions'/version; vroot.mkdir(parents=True)
     print('copy runtime...',flush=True)
-    copy_tree(runtime,vroot,skip_dirs=('__pycache__',))
+    copy_tree(runtime,vroot,skip_dirs=('__pycache__','verification','data'))
     # Overlay current source code and runtime scripts.
     for sub in ('desktop','mumu','examples'):
         if (REPO/sub).exists():

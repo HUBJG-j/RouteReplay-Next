@@ -27,10 +27,15 @@ def console_python():
     return sys.executable
 
 
+def _local_appdata():
+    value=os.environ.get('LOCALAPPDATA')
+    return Path(value) if value else (Path.home()/'AppData'/'Local')
+
+
 def browser_executables():
     locations=[Path(os.environ.get('ProgramFiles','C:/Program Files')),
                Path(os.environ.get('ProgramFiles(x86)','C:/Program Files (x86)')),
-               Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'AppData'/'Local')))]
+               _local_appdata()]
     for base in locations:
         for relative in ('Google/Chrome/Application/chrome.exe','Microsoft/Edge/Application/msedge.exe'):
             executable=base/relative
@@ -42,7 +47,7 @@ def open_browser(url, state_dir=None):
     # Prefer a dedicated app-style window (no tabs/address bar) with its own
     # profile under the state directory, so the console feels like a standalone
     # desktop window and stays separate from the user's normal browser windows.
-    profile=(Path(state_dir) if state_dir else Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'AppData'/'Local')))/'RouteReplay'/'desktop')/'app-window-profile'
+    profile=(Path(state_dir) if state_dir else _local_appdata()/'RouteReplay'/'desktop')/'app-window-profile'
     try:
         profile.mkdir(parents=True, exist_ok=True)
     except OSError:
