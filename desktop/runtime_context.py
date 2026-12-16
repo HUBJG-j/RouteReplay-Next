@@ -25,4 +25,4 @@ def runtime_context():
 
 def require_desktop_context():
     if runtime_context()['restricted']:
-        raise RuntimeError('控制台后台运行在受限执行环境中，无法连接 MuMu 定位进程。请退出控制台后，在 Windows 桌面双击 E:\\work\\RouteReplay\\Start.cmd 重新打开；无需更改 MuMu 权限或安全设置。尚未启动登录、适配或回放。')
+        raise RuntimeError('控制台后台运行在受限执行环境中，无法连接 MuMu 定位进程。请退出控制台后，在 Windows 桌面双击「路线回放」快捷方式或安装目录的 Start.cmd 重新打开；无需更改 MuMu 权限或安全设置。尚未启动登录、适配或回放。')

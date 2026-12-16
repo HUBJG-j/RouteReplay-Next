@@ -1,24 +1,10 @@
-# RouteReplay 0.9.0 状态卡（新界面版，独立代码库）
+# RouteReplay 1.0.0 状态卡
 
-- **新源码库**：`.`（独立 git 仓库；旧版 `..\android-location-lab` 与 `..\RouteReplay` 未改动）。
-- **新运行版本**：`..\RouteReplay-Next-Runtime`（入口 `Start.cmd`，版本 `0.9.0`）；数据在 `data\`，已复制 `profile_a` / `profile_b` 配置及实例 15/16 绑定，任务状态已重置为 idle。
-- **界面改动（0.9.0）**：
-  - 进入前模式门：仅「启动模拟模式」「调试配置模式」两个选项。
-  - 启动模拟模式：不提供参数修改，仅显示只读参数摘要、批量启动、运行状态与实时监视。
-  - 调试配置模式：仅编辑配置参数，不显示运行控制。
-  - 两模式右下角固定模式切换按钮；模拟运行中（busy/动作/批量请求）禁止切换到调试配置，调试编辑同时锁定。
-  - 配置下拉选择即直接打开（同步保存当前调试配置），移除「打开所选配置」按钮。
-  - 移除旧三枚 Android 15 诊断按钮及其说明；「Android 12 实例」显示改为「Android实例」；选择框直接显示上次使用实例（如 `15 · profile_a`）。
-  - 默认值：体育应用版本 `1.2.1`、目标公里数 `2.1`、配速 `4:10`（输入格式 分:秒 / km）。
-  - 实时监视 UI 优化：状态色边卡片、摘要条、可展开详情、展开状态与诊断日志刷新保持。
-- **MuMu 实例命名**：现有实例 15→`profile_a`、16→`profile_b`；新建 MuMu 实例时自动按当前配置名执行 `rename --name <配置名>`。
-- **启动窗口**：`.\Start.cmd` 调用运行版的 `launch.py`，以 Chrome/Edge 独立应用窗口（`--app` + 独立 `user-data-dir`，无标签栏/地址栏）打开控制台。
-- **桌面图标**：`assets\route-replay.ico`（由 `assets\route-replay.png` 生成多尺寸 .ico）；桌面快捷方式 `路线回放.lnk` 指向 `pythonw.exe` + `launch.py`，无控制台黑窗。
-- **窗口/标题图标**：`desktop/favicon.ico`、`desktop/icon.png` 由 `/favicon.ico`、`/icon.png` 提供；页面标题头与模式门标题均内嵌该图标，Chrome/Edge 独立窗口与任务栏使用 favicon。
-- **修复（pythonw 启动）**：桌面快捷方式用 pythonw 启动时，服务/桥接曾继承 pythonw，PowerShell 不等它结束即报「MuMu relay stopped with an error.」；`launch.py` 启动服务与 `core.command_environment` 提供 `ROUTE_PYTHON` 时统一改为同目录 `python.exe`。
-- **辅助注入恢复**：15 号实例实测 Frida helper attach 间歇导致体育应用进程被 SIGKILL；仅在 `start_command_sent` 未发送时，自动 force-stop 并重新打开体育应用新进程重试 helper（最多 4 次）；guest 重启/ADB 中断不重试。报告在运行目录 `runs\profile_a-failure-20261215\REPORT.md`。
-- **2026-12-16 修复**：数据获取失败页自动点击重试（最多 3 次）；helper 重开首页超时 300s；relay 运行中 FIX 先 ACK 再更新 mumu-cli 定位，`send_position` 2×2s 重试，基线恢复 best-effort。
-- **2026-12-16 后续修复**：`_adb_version`/`remote()` 瞬时失败最多 3 次重试并记录底层错误；helper 连续两次 attach 杀死目标时（未发送起跑命令且实例由流程启动）自动冷重启实例一次，重新适配/授权/重开应用/重启 relay 后再试，总尝试 4 次。
-- **验证**：Python `158` 项通过（`1` skip）；`node test\test_panel.cjs` 通过。
-- headless Chrome 核对模式门 / 模拟 / 调试三视图。
-- **说明**：默认 `default` 为程序内置空白配置；旧版 0.8.19 保留原样。
+- **版本**：1.0.0（完整公开版）。源码仓库：`HUBJG-j/RouteReplay-Next`（main 分支）。
+- **安装包**：`dist/RouteReplay-1.0.0-Setup.exe`（单文件安装器，内嵌完整运行时、APK、便携 Python、Frida 16/17 与教程）。
+- **安装布局**：默认 `%LOCALAPPDATA%\Programs\RouteReplay`；数据在安装目录 `data\`；创建桌面/开始菜单快捷方式与卸载项。
+- **验证**：Python 158 项通过（1 skip）；面板回归通过；两个配置完整自动回放并确认结束（学校服务端计入请以原应用平台为准）；安装器静默安装与安装后启动已实测。
+- **核心边界**：不自动登录/同意协议/提交；起跑命令可能已发送或状态未知时保留实例；helper 注入失败有限重试，连续 attach 杀目标时仅在未起跑且流程自有实例下自动冷重启一次。
+- **构建**：`python installer/build-installer.py --runtime <完整版本目录> --version 1.0.0`；详见 `installer/README.md`。
+- **文档**：`使用教程.md`（完整教程）、`README.md`、`Release-1.0.0.md`。
+- **公开仓库注意**：不得提交 `data/`、账号凭据、host token、模拟器镜像或 >45MB 安装产物；安装器仅作为 GitHub Release 资产发布。
