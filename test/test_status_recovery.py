@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'desktop'))
 from core import Workflow
@@ -34,17 +34,18 @@ class StatusRecoveryTests(unittest.TestCase):
             self.assertEqual(w.adb.call_args_list[-1].args[:5],('shell','am','broadcast','-f','0x10000020'))
             self.assertTrue(w.control_available)
 
-    def test_frozen_shell_preserves_vm_and_never_retries_broadcast(self):
+    def test_frozen_shell_preserves_vm_after_bounded_status_retries(self):
         with tempfile.TemporaryDirectory() as folder:
             w=self.workflow(folder);w.control_available=True
-            w.adb=Mock(side_effect=[subprocess.TimeoutExpired('status',10),subprocess.TimeoutExpired('echo',3)])
-            with self.assertRaisesRegex(RuntimeError,'无法确认'):w.remote()
-            self.assertEqual(w.adb.call_count,2)
+            w.adb=Mock(side_effect=[subprocess.TimeoutExpired('status',10),subprocess.TimeoutExpired('echo',3)]*3)
+            with patch('core.time.sleep',lambda s:None), self.assertRaisesRegex(RuntimeError,'无法确认'):
+                w.remote()
+            self.assertEqual(w.adb.call_count,6)
             self.assertFalse(w.control_available)
             w.cli=Mock(side_effect=AssertionError('Must not shut down unknown task'))
             with self.assertRaisesRegex(RuntimeError,'任务状态无法确认'):w.exit_mumu()
             w.stop_remote()
-            self.assertEqual(w.adb.call_count,2)
+            self.assertEqual(w.adb.call_count,6)
             saved=json.loads((Path(folder)/'workflow.json').read_text('utf8'))
             self.assertTrue(saved['remote_status_unknown'])
 

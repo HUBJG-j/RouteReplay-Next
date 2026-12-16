@@ -48,24 +48,32 @@ def _adb_version():
                 raise RuntimeError('ADB 服务握手中断；未重启现有服务')
             result += block
         return result
-    try:
-        # Windows may take just over two seconds to report WSAECONNREFUSED.
-        connection = socket.create_connection(('127.0.0.1', _ADB_PORT), timeout=4)
-    except ConnectionRefusedError:
-        return None  # Only a refused connection permits starting a daemon.
-    except OSError as error:
-        raise RuntimeError('无法探测现有 ADB 服务；未启动替代服务：'+str(error)) from error
-    try:
-        with connection:
-            connection.sendall(b'000chost:version')
-            if read_exact(connection, 4) != b'OKAY':
-                raise ValueError('not an ADB server')
-            size = int(read_exact(connection, 4), 16)
-            if size != 4:
-                raise ValueError('invalid ADB version length')
-            return int(read_exact(connection, size), 16)
-    except (OSError, ValueError) as error:
-        raise RuntimeError('ADB 端口被占用或服务尚未就绪；未终止现有服务：'+str(error)) from error
+    last_error=None
+    for attempt in range(3):
+        try:
+            # Windows may take just over two seconds to report WSAECONNREFUSED.
+            connection = socket.create_connection(('127.0.0.1', _ADB_PORT), timeout=4)
+        except ConnectionRefusedError:
+            return None  # Only a refused connection permits starting a daemon.
+        except OSError as error:
+            last_error=error
+            if attempt<2:
+                time.sleep(.25); continue
+            raise RuntimeError('无法探测现有 ADB 服务；未启动替代服务：'+str(error)) from error
+        try:
+            with connection:
+                connection.sendall(b'000chost:version')
+                if read_exact(connection, 4) != b'OKAY':
+                    raise ValueError('not an ADB server')
+                size = int(read_exact(connection, 4), 16)
+                if size != 4:
+                    raise ValueError('invalid ADB version length')
+                return int(read_exact(connection, size), 16)
+        except (OSError, ValueError, RuntimeError) as error:
+            last_error=error
+            if attempt<2:
+                time.sleep(.25); continue
+            raise RuntimeError('ADB 端口被占用或服务尚未就绪；未终止现有服务：'+str(error)) from error
 
 
 @contextmanager
@@ -528,35 +536,46 @@ class Workflow:
         return remembered
 
     def remote(self):
-        try:
+        last_error=None
+        for attempt in range(3):
             try:
-                # FLAG_RECEIVER_FOREGROUND (0x10000000) routes the status query
-                # around a stalled background broadcast queue (observed on MuMu
-                # 6.8.21 right after user unlock).
-                text = self.adb('shell', 'am', 'broadcast', '-f', '0x10000020', '-n', OWN+'/.DesktopStatusReceiver', timeout=10).stdout
-            except subprocess.TimeoutExpired:
-                # Retry only this read, and only if the guest shell still responds.
-                # An adb transport marked "device" does not prove shell readiness.
-                probe = self.adb('shell', 'echo', 'ROUTE_STATUS_LINK_OK', timeout=3).stdout
-                if probe.strip() != 'ROUTE_STATUS_LINK_OK':
-                    raise RuntimeError('ADB shell 未返回就绪标记')
-                self.check()
-                text = self.adb('shell', 'am', 'broadcast', '-f', '0x10000020', '-n', OWN+'/.DesktopStatusReceiver', timeout=15).stdout
-            match = re.search(r'data="([A-Za-z0-9+/=]+)"', text)
-            if not match:
-                raise ValueError('状态接口未返回有效数据')
-            result=json.loads(base64.b64decode(match[1]).decode('utf-8'))
-            if not isinstance(result,dict) or result.get('state') not in {'idle','starting','running','complete','failed','cancelled','interrupted'}:
-                raise ValueError('状态接口返回未知任务状态')
-        except (subprocess.SubprocessError, OSError, RuntimeError, ValueError) as exc:
-            self.control_available=False
-            self.state['preserve_instance']=True
-            self.state['remote_status_unknown']=True
-            self.save()
-            raise RuntimeError('所选实例 '+str(self.index)+' 的 ADB 或任务状态接口无响应，无法确认是否已有运动。已保留实例，不会重发起跑命令或自动关闭。请检查实例；确认没有进行中的运动后，仅重启该实例再试。') from exc
-        self.control_available=True
-        self.state.pop('remote_status_unknown',None)
-        return result
+                try:
+                    # FLAG_RECEIVER_FOREGROUND (0x10000000) routes the status query
+                    # around a stalled background broadcast queue (observed on MuMu
+                    # 6.8.21 right after user unlock).
+                    text = self.adb('shell', 'am', 'broadcast', '-f', '0x10000020', '-n', OWN+'/.DesktopStatusReceiver', timeout=10).stdout
+                except subprocess.TimeoutExpired:
+                    # Retry only this read, and only if the guest shell still responds.
+                    # An adb transport marked "device" does not prove shell readiness.
+                    probe = self.adb('shell', 'echo', 'ROUTE_STATUS_LINK_OK', timeout=3).stdout
+                    if probe.strip() != 'ROUTE_STATUS_LINK_OK':
+                        raise RuntimeError('ADB shell 未返回就绪标记')
+                    self.check()
+                    text = self.adb('shell', 'am', 'broadcast', '-f', '0x10000020', '-n', OWN+'/.DesktopStatusReceiver', timeout=15).stdout
+                match = re.search(r'data="([A-Za-z0-9+/=]+)"', text)
+                if not match:
+                    raise ValueError('状态接口未返回有效数据')
+                result=json.loads(base64.b64decode(match[1]).decode('utf-8'))
+                if not isinstance(result,dict) or result.get('state') not in {'idle','starting','running','complete','failed','cancelled','interrupted'}:
+                    raise ValueError('状态接口返回未知任务状态')
+                self.control_available=True
+                self.state.pop('remote_status_unknown',None)
+                return result
+            except (subprocess.SubprocessError, OSError, RuntimeError, ValueError) as exc:
+                last_error=exc
+                try:
+                    self.tracker.event('status_query_error', attempt=attempt+1, error=repr(exc)[:400])
+                except Exception:
+                    pass
+                if attempt<2:
+                    self.check()
+                    time.sleep(1.0)
+                    continue
+        self.control_available=False
+        self.state['preserve_instance']=True
+        self.state['remote_status_unknown']=True
+        self.save()
+        raise RuntimeError('所选实例 '+str(self.index)+' 的 ADB 或任务状态接口无响应，无法确认是否已有运动。已保留实例，不会重发起跑命令或自动关闭。请检查实例；确认没有进行中的运动后，仅重启该实例再试。') from last_error
 
     def ensure_location_ready(self):
         permissions=('ACCESS_COARSE_LOCATION','ACCESS_FINE_LOCATION')
@@ -827,26 +846,84 @@ class Workflow:
         finally:
             ui.close()
 
-    def start_helper_bridge(self, attempts=HELPER_ATTEMPTS):
+    @staticmethod
+    def helper_failure_killed_target(error):
+        text=str(error)
+        if 'COMPAT_TARGET_TERMINATED' in text or 'COMPAT_ATTACH_FAILED' in text:
+            return True
+        return 'COMPAT_HELPER_FAILED' in text and ('No such process' in text or 'signal 9' in text or 'target process' in text)
+
+    def cold_restart_instance(self, config):
+        if self.state.get('start_command_sent'):
+            raise RuntimeError('起跑命令已发送；不会冷重启实例')
+        if not self.manage_exit:
+            raise RuntimeError('所选实例不是本流程启动的；不会自动冷重启，请手动重启实例后再试')
+        self.cleanup()
+        self.step('bridges','running','兼容辅助连续注入失败，正在冷重启所选 Android实例并重新准备…')
+        self.exit_mumu()
+        self.cli('control','--vmindex',self.index,'launch')
+        deadline=time.monotonic()+240
+        while True:
+            self.check(); device=self.cli('info','--vmindex',self.index)
+            if device.get('is_android_started') and device.get('adb_host_ip')=='127.0.0.1':
+                break
+            if time.monotonic()>deadline:
+                raise RuntimeError('冷重启后的 Android实例 未在期限内启动')
+            self.wait(1)
+        self.serial='127.0.0.1:'+str(device['adb_port'])
+        run([Path(self.home)/'nx_main/adb.exe','connect',self.serial], tracker=self.tracker, stage=self.stage())
+        self.adb('wait-for-device', timeout=120)
+        self.wait_user_unlocked(step_name='bridges')
+        if config['sports_version']=='1.2.1':
+            from startup_compat12 import prepare_startup
+            prepare_startup(self.index,self.state['resolved_created'],
+                lambda:self.cli('info','--vmindex',self.index),self.adb,self.check,
+                lambda text:self.step('bridges','running',text))
+            self.wait_user_unlocked(step_name='bridges')
+        self.state['location_access']=self.ensure_location_ready()
+        self.reopen_sports_home()
+
+    def start_automatic_bridges(self, config, attempts=HELPER_ATTEMPTS):
         if self.state.get('start_command_sent'):
             raise RuntimeError('起跑命令已发送；不会重新打开应用或重试辅助注入')
+        self.step('bridges','running','正在启动定位中继与兼容辅助…')
+        self.manage_exit=True
+        self.start_bridge('relay','Start-MuMuReplay.ps1')
+        if config['sports_version']=='1.2.1' and not config['automatic']:
+            self.step('bridges','done','定位中继已就绪；请自行在体育应用内开始和结束运动')
+            return
         boot_before=self.guest_boot_id()
-        for attempt in range(1,attempts+1):
+        target_kills=0; cold_restarted=False; attempt=1
+        while attempt<=attempts:
             try:
                 self.start_bridge('helper','Start-HustGpsTest.ps1')
+                self.step('bridges','done','两项桥接已达到 Ready')
                 return
             except Exception as error:
-                if attempt>=attempts or not self.helper_failure_retryable(error):
+                if self.state.get('start_command_sent') or not self.helper_failure_retryable(error):
                     raise
                 boot_after=self.guest_boot_id()
                 if not boot_before or boot_after!=boot_before:
                     raise RuntimeError('Android实例在辅助注入期间重启或 ADB 中断，未发送起跑命令；请等待实例稳定后点击“开始新一次”。') from error
+                if attempt>=attempts:
+                    raise
+                if self.helper_failure_killed_target(error):
+                    target_kills+=1
                 self.state['bridges_started']=[name for name in self.state.get('bridges_started',[]) if name!='helper']
                 self.save()
-                self.tracker.event('helper_retry',attempt=attempt+1,reason=str(error)[:300])
+                self.tracker.event('helper_retry',attempt=attempt+1,reason=str(error)[:300],target_kills=target_kills)
+                if target_kills>=2 and not cold_restarted and self.manage_exit:
+                    cold_restarted=True; target_kills=0; attempt+=1
+                    self.step('bridges','running','兼容辅助连续两次注入失败，正在冷重启所选 Android实例并重新准备（未发送起跑命令）…')
+                    self.wait(1)
+                    self.cold_restart_instance(config)
+                    boot_before=self.guest_boot_id()
+                    self.start_bridge('relay','Start-MuMuReplay.ps1')
+                    continue
                 self.step('bridges','running',f'辅助注入失败，体育应用进程被系统终止；正在重新打开体育应用并重试（{attempt+1}/{attempts}）…')
                 self.wait(1)
                 self.reopen_sports_home()
+                attempt+=1
 
     def execute(self):
         self.manage_exit=False
@@ -966,14 +1043,7 @@ class Workflow:
             finally:
                 ui.close()
             self.step('login', 'done', '已识别登录后的首页，跳过输入账号密码')
-            self.step('bridges', 'running', '正在启动定位中继与兼容辅助…')
-            self.manage_exit=True
-            self.start_bridge('relay', 'Start-MuMuReplay.ps1')
-            if config['sports_version']=='1.2.1' and not config['automatic']:
-                self.step('bridges', 'done', '定位中继已就绪；请自行在体育应用内开始和结束运动')
-            else:
-                self.start_helper_bridge()
-                self.step('bridges', 'done', '两项桥接已达到 Ready')
+            self.start_automatic_bridges(config)
             self.check()
             self.state['location_access']=self.ensure_location_ready()
             # Query immediately before sending the start once. Never retry an ambiguous start.

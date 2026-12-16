@@ -18,6 +18,7 @@
 - **修复（pythonw 启动）**：桌面快捷方式用 pythonw 启动时，服务/桥接曾继承 pythonw，PowerShell 不等它结束即报「MuMu relay stopped with an error.」；`launch.py` 启动服务与 `core.command_environment` 提供 `ROUTE_PYTHON` 时统一改为同目录 `python.exe`。
 - **辅助注入恢复**：15 号实例实测 Frida helper attach 间歇导致体育应用进程被 SIGKILL；仅在 `start_command_sent` 未发送时，自动 force-stop 并重新打开体育应用新进程重试 helper（最多 4 次）；guest 重启/ADB 中断不重试。报告在运行目录 `runs\profile_a-failure-20261215\REPORT.md`。
 - **2026-12-16 修复**：数据获取失败页自动点击重试（最多 3 次）；helper 重开首页超时 300s；relay 运行中 FIX 先 ACK 再更新 mumu-cli 定位，`send_position` 2×2s 重试，基线恢复 best-effort。
-- **验证**：Python `154` 项通过（`1` skip）；`node test\test_panel.cjs` 通过。
+- **2026-12-16 后续修复**：`_adb_version`/`remote()` 瞬时失败最多 3 次重试并记录底层错误；helper 连续两次 attach 杀死目标时（未发送起跑命令且实例由流程启动）自动冷重启实例一次，重新适配/授权/重开应用/重启 relay 后再试，总尝试 4 次。
+- **验证**：Python `158` 项通过（`1` skip）；`node test\test_panel.cjs` 通过。
 - headless Chrome 核对模式门 / 模拟 / 调试三视图。
 - **说明**：默认 `default` 为程序内置空白配置；旧版 0.8.19 保留原样。
