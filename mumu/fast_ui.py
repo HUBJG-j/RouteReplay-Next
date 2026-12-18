@@ -20,7 +20,7 @@ class UiBridge:
 
         class Handler(socketserver.StreamRequestHandler):
             def handle(self):
-                self.connection.settimeout(3)
+                self.connection.settimeout(8)
                 try:
                     raw = self.rfile.readline(512)
                     if not raw.endswith(b"\n"):
@@ -57,7 +57,8 @@ def snapshot(metadata):
     if not 1 <= port <= 65535:
         raise ValueError("Invalid local snapshot port")
     request = {"command": "snapshot", "token": metadata["ui_token"]}
-    with socket.create_connection(("127.0.0.1", port), timeout=2) as connection:
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as connection:
+        connection.settimeout(5)
         connection.sendall((json.dumps(request)+"\n").encode("ascii"))
         with connection.makefile("rb") as stream:
             raw = stream.readline(2_000_001)

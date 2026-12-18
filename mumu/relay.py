@@ -19,6 +19,7 @@ import frida
 
 PORT = 17331
 GUEST_PORT = 17331
+WAIT_KEEPALIVE_SECONDS = 3.0
 RENDERER_BUILDS = json.loads(Path(__file__).with_name("renderer-builds.json").read_text(encoding="utf-8"))["builds"]
 
 
@@ -79,6 +80,48 @@ def send_position(cli, index, latitude, longitude, attempts=2, timeout=2.0):
     raise RuntimeError(f"MuMu location command failed: {last_error}")
 
 
+class PositionUpdater:
+    """One coalescing worker keeps slow/hung mumu-cli location calls off the ACK loop."""
+
+    def __init__(self, cli, index):
+        self.cli, self.index = cli, index
+        self.condition = threading.Condition()
+        self.pending = None
+        self.closed = False
+        self.thread = threading.Thread(target=self.run, name="route-position-updater", daemon=True)
+        self.thread.start()
+
+    def submit(self, latitude, longitude):
+        with self.condition:
+            self.pending = (latitude, longitude)
+            self.condition.notify()
+
+    def close(self):
+        with self.condition:
+            self.closed = True
+            self.pending = None
+            self.condition.notify_all()
+        self.thread.join(timeout=3.0)
+
+    def run(self):
+        while True:
+            with self.condition:
+                while self.pending is None and not self.closed:
+                    self.condition.wait()
+                if self.closed:
+                    return
+                target = self.pending
+                self.pending = None
+            try:
+                send_position(self.cli, self.index, target[0], target[1], attempts=1, timeout=2.0)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                print(f"Position update warning: {exc}", flush=True)
+                with self.condition:
+                    if self.pending is None and not self.closed:
+                        self.pending = target
+                    self.condition.wait(timeout=.2)
+
+
 def previous_position(path):
     try:
         previous = json.loads(path.read_text(encoding="utf-8"))["history"][0]
@@ -125,6 +168,8 @@ class GpsRelay:
         self.sequence = 0
         self.emitted = 0
         self.changed = threading.Event()
+        self.updater = None
+        self.missed = 0
         self.script.on("message", self.on_message)
 
     def on_message(self, message, _data):
@@ -134,16 +179,33 @@ class GpsRelay:
         elif message["type"] == "error":
             print(message.get("stack", message), flush=True)
 
+    def wait_emitted(self, timeout):
+        deadline = time.monotonic()+timeout
+        while self.emitted < self.sequence and time.monotonic() < deadline:
+            self.changed.wait(min(.15, max(0, deadline-time.monotonic())))
+            self.changed.clear()
+        return self.emitted >= self.sequence
+
     def forward(self, fix, ack=None):
         self.sequence += 1
         self.changed.clear()
         self.script.exports_sync.set_fix(self.sequence, *fix)
         if ack is not None:
-            # RouteReplay reaches expectAck within 4.5s. A momentarily slow
-            # mumu-cli location call must not consume that whole budget.
+            # ACK immediately: RouteReplay's next expectAck deadline is 4.5s.
             ack()
-        send_position(self.cli, self.index, fix[0], fix[1])
-        if not self.changed.wait(1.8) or self.emitted != self.sequence:
+        if self.updater is not None:
+            self.updater.submit(fix[0], fix[1])
+        else:
+            send_position(self.cli, self.index, fix[0], fix[1])
+        if ack is not None:
+            if self.wait_emitted(1.0):
+                self.missed = 0
+            else:
+                self.missed += 1
+                if self.missed >= 8:
+                    raise RuntimeError(f"GNSS emitted no fix for {self.missed} consecutive route positions.")
+            return
+        if not self.wait_emitted(getattr(self, '_forward_wait', 2.0)):
             raise RuntimeError(f"GNSS did not emit fix {self.sequence}.")
 
     def replay(self, connection, location_file):
@@ -155,6 +217,39 @@ class GpsRelay:
             automatic = fast or greeting in (b"ROUTE/3 AUTO 0\n", b"ROUTE/3 AUTO 1\n")
             if greeting not in (b"ROUTE/1\n", b"ROUTE/2 ORIENTATION\n") and not automatic:
                 return
+            updater = PositionUpdater(self.cli, self.index)
+            self.updater = updater
+            self.missed = 0
+            send_lock = threading.Lock()
+            last_phase = {'phase': None}
+            keepalive = {'thread': None, 'stop': threading.Event()}
+            def send_raw(data):
+                with send_lock:
+                    connection.sendall(data)
+            def send_wait(phase):
+                last_phase['phase'] = phase
+                send_raw(("WAIT "+phase+"\n").encode("ascii"))
+            def stop_keepalive():
+                thread = keepalive['thread']
+                if thread is not None:
+                    keepalive['stop'].set()
+                    thread.join(timeout=2.0)
+                    keepalive['thread'] = None
+            def start_keepalive():
+                stop_keepalive()
+                keepalive['stop'] = threading.Event()
+                stop = keepalive['stop']
+                def run():
+                    while not stop.wait(WAIT_KEEPALIVE_SECONDS):
+                        phase = last_phase['phase']
+                        if phase:
+                            try:
+                                send_raw(("WAIT "+phase+"\n").encode("ascii"))
+                            except OSError:
+                                return
+                thread = threading.Thread(target=run, name="route-wait-keepalive", daemon=True)
+                keepalive['thread'] = thread
+                thread.start()
             sent = 0
             moved = 0
             position_touched = False
@@ -163,13 +258,13 @@ class GpsRelay:
             last_fix = None
             if automatic:
                 ui = AdbUI(self.adb, self.serial, invoke, self.compat_ready_file, fast)
-                flow = ExerciseFlow(ui, lambda phase: connection.sendall(("WAIT "+phase+"\n").encode("ascii")),
+                flow = ExerciseFlow(ui, send_wait,
                                     lambda: connection_cancelled(connection, self.stop_file), self.compat_ready_file, fast=fast)
             try:
                 if greeting in (b"ROUTE/2 ORIENTATION\n", b"ROUTE/3 AUTO 1\n", b"ROUTE/4 AUTO 1 FAST\n"):
                     self.script.exports_sync.begin_orientation()
                     print("Experimental orientation output enabled for this route", flush=True)
-                connection.sendall(b"OK\n")
+                send_raw(b"OK\n")
                 print("Route started", flush=True)
                 if automatic:
                     flow.check()
@@ -183,9 +278,14 @@ class GpsRelay:
                         raise FlowError("AUTO_BAD_PREPARE") from exc
                     if last_fix[2] != 0:
                         raise FlowError("AUTO_BAD_PREPARE")
+                    # RouteReplay's PREPARE read timeout is 20s; keep WAIT lines
+                    # flowing while slow standard UI snapshots run.
+                    last_phase['phase'] = 'OPEN_APP'
+                    start_keepalive()
                     flow.preflight()
                     flow.progress("POSITION")
                     position_touched = True
+                    self._forward_wait = 8.0
                     self.forward(last_fix)
                     sent += 1
                     settle = time.monotonic()+(.6 if fast else 3)
@@ -194,7 +294,8 @@ class GpsRelay:
                         flow.progress("POSITION")
                         time.sleep(.12 if fast else .5)
                     flow.start()
-                    connection.sendall(b"OK\n")
+                    stop_keepalive()
+                    send_raw(b"OK\n")
                 while line := stream.readline(128):
                     if self.stop_file is not None and self.stop_file.exists():
                         break
@@ -202,28 +303,39 @@ class GpsRelay:
                         if automatic:
                             if not moved:
                                 raise FlowError("AUTO_NO_MOTION")
-                            self.forward((last_fix[0], last_fix[1], 0, last_fix[3]))
+                            self._forward_wait = 5.0
+                            try:
+                                self.forward((last_fix[0], last_fix[1], 0, last_fix[3]))
+                            except RuntimeError as exc:
+                                print(f"Final position warning: {exc}", flush=True)
                             sent += 1
+                            last_phase['phase'] = 'STOP'
+                            start_keepalive()
                             flow.finish()
-                        connection.sendall(b"OK\n")
+                            stop_keepalive()
+                        send_raw(b"OK\n")
                         break
                     fix = parse_fix(line.decode("ascii"))
                     position_touched = True
-                    self.forward(fix, ack=lambda: connection.sendall(b"OK\n"))
+                    self.forward(fix, ack=lambda: send_raw(b"OK\n"))
                     last_fix = fix
                     sent += 1
                     if fix[2] > 0:
                         moved += 1
             except FlowError as exc:
+                stop_keepalive()
                 print("Automation stopped: "+exc.code, flush=True)
                 try:
-                    connection.sendall(("ERR "+exc.code+"\n").encode("ascii"))
+                    send_raw(("ERR "+exc.code+"\n").encode("ascii"))
                 except OSError:
                     pass
             finally:
+                stop_keepalive()
                 try:
                     self.script.exports_sync.clear()
                     retain_end_position = flow is not None and flow.may_have_started and not flow.finished
+                    updater.close()
+                    self.updater = None
                     if position_touched and baseline is not None and not retain_end_position:
                         try:
                             send_position(self.cli, self.index, *baseline, attempts=2, timeout=5.0)
@@ -234,8 +346,7 @@ class GpsRelay:
                 finally:
                     if ui is not None:
                         ui.close()
-                print(f"Route closed, {sent} GNSS fixes emitted", flush=True)
-
+                print(f"Route closed, {sent} route fixes, {self.emitted} GNSS fixes emitted", flush=True)
 
 def main():
     global PORT

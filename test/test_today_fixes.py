@@ -1,5 +1,5 @@
 from pathlib import Path
-import importlib.util, subprocess, sys, types, unittest
+import importlib.util, socket, subprocess, sys, threading, time, types, unittest
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'desktop'))
@@ -29,6 +29,86 @@ class RelayLocationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'location command failed'):
             relay.send_position('cli',16,30.5,114.4)
         self.assertEqual(len(calls),2)
+
+class RelayResilienceTests(unittest.TestCase):
+    def test_position_worker_retries_timeout_and_delivers(self):
+        relay=load_relay(); calls=[]; done=threading.Event()
+        def fake_send(cli,index,latitude,longitude,attempts=2,timeout=2.0):
+            calls.append((latitude,longitude,attempts,timeout))
+            if len(calls)==1: raise subprocess.TimeoutExpired('mumu-cli',timeout)
+            done.set()
+        with patch.object(relay,'send_position',fake_send):
+            worker=relay.PositionUpdater('cli',15)
+            worker.submit(30.5,114.4)
+            self.assertTrue(done.wait(2.0))
+            worker.close()
+        self.assertGreaterEqual(len(calls),2)
+        self.assertEqual(calls[-1][:2],(30.5,114.4))
+        self.assertEqual(calls[0][2],1)
+
+    def test_runtime_ack_precedes_emission_wait_and_tolerates_brief_gap(self):
+        relay=load_relay(); r=relay.GpsRelay.__new__(relay.GpsRelay)
+        r.sequence=0; r.emitted=0; r.missed=0; r.changed=threading.Event(); r.cli='cli'; r.index=15
+        r.script=types.SimpleNamespace(exports_sync=types.SimpleNamespace(set_fix=lambda *a: None), on=lambda *a: None)
+        submitted=[]; events=[]
+        r.updater=types.SimpleNamespace(submit=lambda lat,lon: submitted.append((lat,lon)))
+        r.wait_emitted=lambda timeout: (events.append(('wait',r.sequence)) or False)
+        r.forward((30.5,114.4,2.5,90.0), ack=lambda: events.append(('ack',r.sequence)))
+        self.assertEqual(events[0],('ack',1))
+        self.assertEqual(events[1],('wait',1))
+        self.assertEqual(submitted,[(30.5,114.4)])
+        for _ in range(6): r.forward((30.5,114.4,2.5,90.0), ack=lambda: None)
+        self.assertEqual(r.missed,7)
+        with self.assertRaisesRegex(RuntimeError,'consecutive'):
+            r.forward((30.5,114.4,2.5,90.0), ack=lambda: None)
+
+class RelayWaitKeepaliveTests(unittest.TestCase):
+    def test_slow_setup_keeps_sending_wait_lines(self):
+        relay=load_relay()
+        class Script:
+            def on(self,*args): pass
+            exports_sync=types.SimpleNamespace(set_fix=lambda *a: None, clear=lambda: None, begin_orientation=lambda: None)
+        class FakeFlow:
+            may_have_started=False; finished=False
+            def __init__(self,ui,progress,cancelled,ready,**options): self.progress=progress
+            def check(self): pass
+            def require_compatibility(self): pass
+            def preflight(self): self.progress('OPEN_APP'); time.sleep(.25)
+            def start(self): self.progress('START_EXERCISE'); time.sleep(.25); self.may_have_started=True
+            def finish(self): self.finished=True
+        class FakeUI:
+            def __init__(self,*args): pass
+            def close(self): pass
+        r=relay.GpsRelay(Script(),None,2)
+        def fake_forward(fix,ack=None):
+            if ack: ack()
+        r.forward=fake_forward
+        server,client=socket.socketpair(); client.settimeout(3)
+        errors=[]
+        def serve():
+            try:
+                with server: r.replay(server,Path('absent-baseline-file'))
+            except Exception as exc: errors.append(exc)
+        with patch.object(relay,'ExerciseFlow',FakeFlow), patch.object(relay,'AdbUI',FakeUI), patch.object(relay,'WAIT_KEEPALIVE_SECONDS',.05):
+            worker=threading.Thread(target=serve); worker.start()
+            with client, client.makefile('rb') as reader:
+                client.sendall(b'ROUTE/3 AUTO 0\n')
+                self.assertEqual(reader.readline(),b'OK\n')
+                client.sendall(b'PREPARE 30.5 114.4 0 90\n')
+                waits=0
+                while True:
+                    line=reader.readline()
+                    if line==b'OK\n': break
+                    self.assertTrue(line.startswith(b'WAIT '), line)
+                    waits+=1
+                self.assertGreaterEqual(waits,3)
+                client.sendall(b'FIX 30.5 114.4 2.5 90\n')
+                self.assertEqual(reader.readline(),b'OK\n')
+                client.sendall(b'END\n')
+                self.assertEqual(reader.readline(),b'OK\n')
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(errors)
 
 class HomeErrorPageTests(unittest.TestCase):
     RETRY='<hierarchy><node package="net.crigh.hzkjsport" text="数据获取失败(ㄒoㄒ)~~" resource-id="net.crigh.hzkjsport:id/error_retry_view" clickable="true" enabled="true" visible-to-user="true" bounds="[330,702][570,942]"/></hierarchy>'
