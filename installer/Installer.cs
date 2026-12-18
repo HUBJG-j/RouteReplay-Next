@@ -8,16 +8,16 @@ using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("RouteReplay 1.0.2 Installer")]
-[assembly: AssemblyDescription("RouteReplay 1.0.2 完整安装程序")]
+[assembly: AssemblyTitle("RouteReplay 1.0.3 Installer")]
+[assembly: AssemblyDescription("RouteReplay 1.0.3 完整安装程序")]
 [assembly: AssemblyProduct("RouteReplay")]
 [assembly: AssemblyCompany("RouteReplay")]
-[assembly: AssemblyVersion("1.0.2.0")]
-[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
 
 namespace RouteReplaySetup {
   static class Program {
-    public const string AppVersion = "1.0.2";
+    public const string AppVersion = "1.0.3";
     public static string DefaultDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "RouteReplay");
 
     [STAThread]

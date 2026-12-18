@@ -103,7 +103,7 @@ class StartupCompat12Tests(unittest.TestCase):
            'pidof '+c.PACKAGE:'','cat /proc/sys/kernel/random/boot_id':'new-boot' if rebooted else 'boot',
            'id':'uid=0(root)' if root else 'uid=2000(shell)','getenforce':'Permissive',
            'stat -c %u:%g:%a /data/local':'0:0:751','getprop init.svc.zygote; getprop init.svc.zygote_secondary':'stopped\nstopped',
-           'service check package':'Service package: found','pidof zygote64':'123',
+           'service check package':'Service package: found','service check activity':'Service activity: found','pidof zygote64':'123',
            'getprop init.svc.netd; getprop init.svc.wificond':native_state+'\n'+native_state,
            'dumpsys connectivity':'Active default network: 100',
            'cat /proc/123/maps':c.STAGE+'/libnb.original.so'}.get(command,'')
@@ -128,5 +128,45 @@ class StartupCompat12Tests(unittest.TestCase):
    return subprocess.CompletedProcess(args,0,text,'')
   with self.assertRaisesRegex(RuntimeError,'默认网络未恢复'):c.prepare_startup('14',info()['created_timestamp'],info,adb)
   self.assertFalse(any('ctl.' in str(x) or x[0] in ('root','unroot') for x in calls))
+
+
+ def test_framework_recovery_waits_for_zygote_and_activity_before_maps(self):
+  m=json.loads(c.MANIFEST.read_text('utf8'));calls=[];root=False;mounted=False;started=False;native_state='running';zygote_polls=0
+  def adb(*args,**kwargs):
+   nonlocal root,mounted,started,native_state,zygote_polls
+   calls.append(args)
+   if args[0]=='root':
+    root=True;return subprocess.CompletedProcess(args,0,'','')
+   if args[0]=='unroot':
+    root=False;return subprocess.CompletedProcess(args,0,'','')
+   if args[0]=='push':return subprocess.CompletedProcess(args,0,'','')
+   command=args[-1]
+   if 'mount --bind' in command:mounted=True
+   if 'umount '+c.TARGET in command:mounted=False
+   if command.startswith('setprop ctl.start zygote;'):started=True;zygote_polls=0
+   if command.startswith('setprop ctl.stop netd;'):native_state='stopped'
+   if command.startswith('setprop ctl.start netd;'):native_state='running'
+   if command=='pidof zygote64':
+    zygote_polls+=1;text='123' if started and zygote_polls>=3 else ''
+   elif command=='service check activity':text='Service activity: found' if zygote_polls>=2 else ''
+   else:text={'getprop ro.build.version.release':'12','sha256sum /system/lib64/libhoudini.so':m['translator_sha256'],
+         'sha256sum '+c.TARGET:c.SHIM_SHA if mounted else m['native_bridge_sha256'],
+         'sha256sum '+c.STAGE+'/libnb.original.so':m['native_bridge_sha256'],
+         'sha256sum '+c.STAGE+'/libmumucompat.so':c.SHIM_SHA,
+         'pidof '+c.PACKAGE:'','cat /proc/sys/kernel/random/boot_id':'boot',
+         'id':'uid=0(root)' if root else 'uid=2000(shell)','getenforce':'Permissive',
+         'stat -c %u:%g:%a /data/local':'0:0:751','getprop init.svc.zygote; getprop init.svc.zygote_secondary':'stopped\nstopped',
+         'service check package':'Service package: found','pidof zygote64':'123',
+         'getprop init.svc.netd; getprop init.svc.wificond':native_state+'\n'+native_state,
+         'dumpsys connectivity':'Active default network: 100',
+         'cat /proc/123/maps':c.STAGE+'/libnb.original.so'}.get(command,'')
+   return subprocess.CompletedProcess(args,0,text,'')
+  with patch.object(c.time,'sleep'):
+   result=c.prepare_startup('14',info()['created_timestamp'],info,adb)
+  self.assertTrue(result['changed'])
+  commands=[x[-1] for x in calls if x[0]=='shell']
+  self.assertGreaterEqual(commands.count('service check activity'),4)
+  self.assertGreaterEqual(commands.count('pidof zygote64'),4)
+  self.assertFalse(root)
 
 if __name__=='__main__':unittest.main()

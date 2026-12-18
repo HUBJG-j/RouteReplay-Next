@@ -47,9 +47,13 @@ def prepare_startup(index,created,read_instance,adb,check=lambda:None,progress=l
         return result.stdout.strip()
     def digest(path):return shell('sha256sum '+path).split()[0]
     def maps():
-        pid=shell('pidof zygote64')
-        if not pid.isdigit():raise RuntimeError('Android 12 Zygote 尚未就绪')
-        return shell('cat /proc/'+pid+'/maps')
+        deadline=time.monotonic()+10
+        while True:
+            pids=[value for value in shell('pidof zygote64', strict=False).split() if value.isdigit()]
+            if pids: return shell('cat /proc/'+pids[0]+'/maps')
+            if time.monotonic()>=deadline:
+                raise RuntimeError('Android 12 Zygote 尚未就绪')
+            time.sleep(.2)
     def loaded():return STAGE+'/libnb.original.so' in maps()
     def network_ready():
         return bool(re.search(r'Active default network:\s+\d+',shell('dumpsys connectivity',strict=False,timeout=5)))
@@ -125,25 +129,36 @@ def prepare_startup(index,created,read_instance,adb,check=lambda:None,progress=l
         native_network('start','running')
         shell('setprop ctl.start zygote; setprop ctl.start zygote_secondary')
     def ready(require_network=True):
-        until=time.monotonic()+60
-        package_ready=False
+        until=time.monotonic()+90
+        services_ready=False
+        stable=0
         while time.monotonic()<until:
             try:
                 adb('connect','127.0.0.1:'+str(first['adb_port']),check=False,timeout=4)
                 observed_boot=shell('cat /proc/sys/kernel/random/boot_id',timeout=4)
-                service=shell('service check package',strict=False,timeout=4)
+                package=shell('service check package',strict=False,timeout=4)
+                activity=shell('service check activity',strict=False,timeout=4)
+                zygote=shell('pidof zygote64',strict=False,timeout=4)
             except (OSError,subprocess.SubprocessError,RuntimeError):
-                time.sleep(.5);continue
+                stable=0;time.sleep(.5);continue
             if observed_boot!=boot:
                 raise RuntimeError('Android 意外整机重启，临时适配未被确认')
-            if service=='Service package: found':
-                package_ready=True
-                if not require_network:return
-                try:
-                    if network_ready():return
-                except (OSError,subprocess.SubprocessError,RuntimeError):pass
+            if package=='Service package: found' and activity=='Service activity: found' and zygote.strip():
+                services_ready=True
+                if require_network:
+                    try: network_ok=network_ready()
+                    except (OSError,subprocess.SubprocessError,RuntimeError): network_ok=False
+                else: network_ok=True
+                if network_ok:
+                    # Two consecutive checks ensure the restarted zygote,
+                    # package manager and activity manager have settled.
+                    stable+=1
+                    if stable>=2:return
+                else: stable=0
+            else:
+                stable=0
             time.sleep(.5)
-        if package_ready:raise RuntimeError('Android 包管理已就绪，但系统默认网络未恢复；未启动体育应用')
+        if services_ready:raise RuntimeError('Android 包管理已就绪，但系统默认网络未恢复；未启动体育应用')
         raise RuntimeError('Android 包管理服务恢复超时')
     failure=None
     try:
