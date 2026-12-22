@@ -13,10 +13,11 @@ import time
 from urllib.parse import urlparse, parse_qs
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from core import atomic_json
+from completion_calendar import history as calendar_history
 from runtime_context import runtime_context
 from profiles import Profiles, SettingsConflict
 
-VERSION = '1.0.3'
+VERSION = '1.1.0'
 
 
 LATEST_COMPAT_ACTIONS = {
@@ -133,6 +134,8 @@ def make_server(root, data_dir, port=0):
                         self.respond(200, workflow.snapshot())
                     elif path == '/api/profiles':
                         self.respond(200, {'profiles':profiles.names(),'entries':profiles.overview(),'settings':profiles.settings(self.selected_profile())})
+                    elif path == '/api/calendar':
+                        self.respond(200, calendar_history(data_dir))
                     elif path == '/api/ping':
                         self.respond(200, {'version': VERSION, 'root': str(root), 'runtime_context':runtime_context()})
                     elif path == '/api/diagnostics':

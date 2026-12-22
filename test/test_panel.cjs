@@ -8,6 +8,7 @@ const liveBatch={available:true,request_id:'e'.repeat(32),profiles:['one','two']
  {name:'one',dispatch_status:'started',phase:'failed',busy:false,message:'Command timed out',error:'mumu-cli timed out after 30 seconds',instance:'15',job:'a'.repeat(32),steps:{mumu:{status:'running',message:'等待 MuMu 主程序'}},processes:[liveProcess]},
  {name:'two',dispatch_status:'started',phase:'complete',busy:false,message:'已完成',error:'',instance:'16',job:'b'.repeat(32),steps:{},processes:[]}]};
 const liveDiagnostics={profile:'one',phase:'failed',busy:false,message:'Command timed out',error:'mumu-cli timed out after 30 seconds',steps:{mumu:{status:'running',message:'等待 MuMu 主程序'}},running:[liveProcess],recent:[{...liveProcess,status:'timeout',returncode:-9,error:'command timed out after 30 seconds'}],logs:{'relay.log':{size:14,tail:'relay started\n'}}};
+const calendarFixture={today:'2026-12-22',profiles:['one','two'],days:{'2026-12-17':{count:2,profiles:{one:1,two:1},entries:[{profile:'one',ts:'2026-12-17T13:41:01+08:00',time:'13:41:01'},{profile:'two',ts:'2026-12-17T13:40:40+08:00',time:'13:40:40'}]},'2026-12-22':{count:3,profiles:{one:2,two:1},entries:[{profile:'one',ts:'2026-12-22T22:20:00+08:00',time:'22:20:00'},{profile:'one',ts:'2026-12-22T22:30:00+08:00',time:'22:30:00'},{profile:'two',ts:'2026-12-22T22:25:00+08:00',time:'22:25:00'}]}}};
 function panel(opts={}){
  const search=opts.search!==undefined?opts.search:'?profile=one&mode=sim';
  const requests=[],opened=[],listeners={},windowListeners={};
@@ -41,6 +42,7 @@ function panel(opts={}){
     fixture.saved=JSON.parse(options.body);fixture.revision++;data={settings:{draft:fixture.saved,updated:1000,revision:fixture.revision},profiles:names};
    }
    else if(url.startsWith('/api/profiles?'))data={profiles:names,entries:[],settings:{draft:fixture.saved,revision:fixture.revision}};
+   else if(url.startsWith('/api/calendar?'))data=calendarFixture;
    else if(['/api/resume?','/api/stop?'].some(prefix=>url.startsWith(prefix)))data={phase:'paused',busy:false,message:'Paused',steps:{},config:{km:3}};
    else if(url.startsWith('/api/batch-status?'))data=liveBatch;
    else if(url.startsWith('/api/processes?'))data={processes:[{profile:'one',...liveProcess}]};
@@ -76,6 +78,24 @@ async function main(){
  assert.strictEqual(elements.get('sports_version').value,'1.2.1');
  assert(elements.get('simSummary').children.length>=6);
  assert(elements.get('simSummary').children.some(c=>JSON.stringify(c.children||[]).includes('Android实例')));
+ assert(html.includes('calendarSection')&&html.includes('calGrid')&&html.includes('calDetail'));
+ await vm.runInContext('refreshCalendar()',context);
+ assert.strictEqual(elements.get('calTitle').textContent,'2026年12月');
+ const summaryText=JSON.stringify(elements.get('calSummary'));
+ assert(summaryText.includes('本月完整完成')&&summaryText.includes('次 · 今天'));
+ const calCells=elements.get('calGrid').children;
+ assert(calCells.length>=28);
+ const day17=calCells.find(c=>c.title&&c.title.startsWith('2026-12-17'));
+ const day22=calCells.find(c=>c.title&&c.title.startsWith('2026-12-22'));
+ assert(day17&&day17.className.includes('has')&&day17.title.includes('共 2 次'));
+ assert(day22&&day22.className.includes('has')&&day22.className.includes('today')&&day22.title.includes('共 3 次'));
+ assert(day17.title.includes('one 1 次')&&day17.title.includes('two 1 次'));
+ day22.onclick();
+ assert.strictEqual(elements.get('calDetail').hidden,false);
+ assert(JSON.stringify(elements.get('calDetail')).includes('one')&&JSON.stringify(elements.get('calDetail')).includes('22:30:00'));
+ elements.get('calNext').onclick();assert.strictEqual(elements.get('calTitle').textContent,'2027年1月');
+ elements.get('calPrev').onclick();assert.strictEqual(elements.get('calTitle').textContent,'2026年12月');
+ elements.get('calToday').onclick();assert.strictEqual(elements.get('calTitle').textContent,'2026年12月');
  elements.get('savedProfiles').value='two';await elements.get('savedProfiles').onchange();
  assert(sim.location.href.includes('profile=two')&&sim.location.href.includes('mode=sim'));
  vm.runInContext("batchSelected.add('one');batchSelected.add('two');updateBatchControls()",context);
@@ -142,7 +162,7 @@ async function main(){
  await dbg2.elements.get('loadSettings').onclick();
  assert.strictEqual(dbg2.elements.get('km').value,'2.1');
  assert(!dbg2.requests.some(r=>r.url.startsWith('/api/latest-compat?')||r.url.startsWith('/api/start?')||r.url.startsWith('/api/new?')));
- console.log('Panel passed: mode gate, sim/debug separation, direct profile open, last-used instance display, defaults, live monitor refresh/preserve, process/diagnostic copy, mode-switch guard and debug lock.');
+ console.log('Panel passed: mode gate, sim/debug separation, direct profile open, last-used instance display, defaults, completion calendar, live monitor refresh/preserve, process/diagnostic copy, mode-switch guard and debug lock.');
 }
 function optsBatchRejectTest(sim){
  sim.fixture.batchMode='reject';

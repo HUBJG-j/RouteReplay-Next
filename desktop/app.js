@@ -16,6 +16,7 @@ let latestBusy=false,actionBusy=false,settingsRevision=0,settingsConflict=false;
 let initialized=false,dirtyVersion=0,savedVersion=0,saveTimer=null,saveQueue=Promise.resolve(),listedProfiles='';
 let batchBusy=false,batchPending=null,batchLiveId=null;
 let profileEntries=[],anyProfileBusy=false,lastBound='',debugLocked=false,poll=null;
+let calendarData=null,calendarMonth='',calendarSignature='',calendarSelected='';
 const batchSelected=new Set(),batchInputs=new Map();
 const valueFields=['km','pace','deviation','ramp','loop','direction','instance','mumu_home','sports_version','preset'];
 const flagFields=['random_start','orientation','automatic','fast'];
@@ -316,6 +317,77 @@ function state(s){
  updateModeSwitch();applyDebugLock();renderSimSummary();
 }
 $('restoreJob').onclick=()=>{if(!lastState?.config)return;restore(lastState.config);$('preset').value='';markDirty();};
+function localDateKey(dateValue){const d=dateValue||new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function calendarStat(value,label,extra){const el=document.createElement('span');el.className='cal-stat'+(extra?' '+extra:'');const strong=document.createElement('strong');strong.textContent=String(value);el.append(strong,document.createTextNode(' '+label));return el;}
+function renderCalendarDetail(){
+ const box=$('calDetail');if(!box||!calendarData)return;
+ if(!calendarSelected){box.hidden=true;box.replaceChildren();return;}
+ const bucket=(calendarData.days||{})[calendarSelected];
+ const parts=calendarSelected.split('-').map(Number),dayDate=new Date(parts[0],parts[1]-1,parts[2]);
+ const week=['周日','周一','周二','周三','周四','周五','周六'][dayDate.getDay()];
+ const heading=document.createElement('h3');heading.textContent=calendarSelected+' · '+week+' · 共 '+((bucket&&bucket.count)||0)+' 次完整完成';
+ box.hidden=false;box.replaceChildren(heading);
+ if(!bucket||!(bucket.entries||[]).length){const empty=document.createElement('div');empty.className='cal-empty';empty.textContent='这一天没有完整完成的记录。';box.append(empty);return;}
+ for(const entry of bucket.entries){
+  const row=document.createElement('div');row.className='cal-entry';
+  const time=document.createElement('time');time.textContent=entry.time||String(entry.ts||'').slice(11,19);
+  const chip=document.createElement('span');chip.className='cal-chip';chip.textContent=entry.profile;
+  const text=document.createElement('span');text.textContent='完整完成 1 次（结束确认成功）';
+  row.append(time,chip,text);box.append(row);
+ }
+}
+function renderCalendar(){
+ if(!calendarData)return;
+ const days=calendarData.days||{},profiles=calendarData.profiles||[];
+ const today=calendarData.today||localDateKey();
+ if(!calendarMonth)calendarMonth=today.slice(0,7);
+ const [year,month]=calendarMonth.split('-').map(Number);
+ const monthPrefix=String(year)+'-'+String(month).padStart(2,'0');
+ let monthTotal=0;const monthBy={};
+ for(const [day,bucket] of Object.entries(days)){
+  if(!day.startsWith(monthPrefix+'-'))continue;
+  monthTotal+=bucket.count||0;
+  for(const [name,count] of Object.entries(bucket.profiles||{}))monthBy[name]=(monthBy[name]||0)+count;
+ }
+ $('calTitle').textContent=year+'年'+month+'月';
+ const summary=[calendarStat(monthTotal,'次 · 本月完整完成','total'),calendarStat((days[today]&&days[today].count)||0,'次 · 今天')];
+ for(const name of profiles)summary.push(calendarStat(monthBy[name]||0,'次 · '+name));
+ $('calSummary').replaceChildren(...summary);
+ const lead=(new Date(year,month-1,1).getDay()+6)%7,totalDays=new Date(year,month,0).getDate();
+ const cells=[];
+ for(let i=0;i<lead;i++){const blank=document.createElement('div');blank.className='cal-day blank';cells.push(blank);}
+ for(let d=1;d<=totalDays;d++){
+  const date=monthPrefix+'-'+String(d).padStart(2,'0'),bucket=days[date];
+  const button=document.createElement('button');button.type='button';
+  button.className='cal-day'+(bucket?' has':'')+(date===today?' today':'')+(date===calendarSelected?' selected':'');
+  const num=document.createElement('span');num.className='cal-num';num.textContent=String(d);button.append(num);
+  if(bucket){
+   const total=document.createElement('span');total.className='cal-count';total.textContent=String(bucket.count);button.append(total);
+   const chips=document.createElement('span');chips.className='cal-chips';
+   for(const [name,count] of Object.entries(bucket.profiles||{})){
+    const chip=document.createElement('span');chip.className='cal-chip';chip.textContent=name+(count>1?' ×'+count:'');chip.title=name+'：'+count+' 次';
+    chips.append(chip);
+   }
+   button.append(chips);
+   button.title=date+' · 共 '+bucket.count+' 次：'+Object.entries(bucket.profiles||{}).map(([name,count])=>name+' '+count+' 次').join('，');
+  }else button.title=date+' · 无完整完成记录';
+  button.onclick=()=>{calendarSelected=date;renderCalendar();};
+  cells.push(button);
+ }
+ $('calGrid').replaceChildren(...cells);
+ renderCalendarDetail();
+}
+async function refreshCalendar(){
+ if(mode!=='sim')return;
+ const data=await api('calendar');
+ const signature=JSON.stringify(data);
+ if(signature===calendarSignature&&calendarData)return;
+ calendarData=data;calendarSignature=signature;
+ renderCalendar();
+}
+$('calPrev').onclick=()=>{if(!calendarData)return;const [year,month]=calendarMonth.split('-').map(Number),prev=month===1?[year-1,12]:[year,month-1];calendarMonth=prev[0]+'-'+String(prev[1]).padStart(2,'0');calendarSelected='';renderCalendar();};
+$('calNext').onclick=()=>{if(!calendarData)return;const [year,month]=calendarMonth.split('-').map(Number),next=month===12?[year+1,1]:[year,month+1];calendarMonth=next[0]+'-'+String(next[1]).padStart(2,'0');calendarSelected='';renderCalendar();};
+$('calToday').onclick=()=>{if(!calendarData)return;calendarMonth=(calendarData.today||localDateKey()).slice(0,7);calendarSelected='';renderCalendar();};
 async function bootstrap(first=false){
  try{
   const data=await api('bootstrap');presets=data.presets;
@@ -342,7 +414,7 @@ async function bootstrap(first=false){
   state(data.state);
   renderSimSummary();
   if(data.environment_error)error(new Error('模拟器检测失败：'+data.environment_error));
-  refreshLive().catch(()=>{});refreshProcesses().catch(()=>{});
+  refreshLive().catch(()=>{});refreshProcesses().catch(()=>{});refreshCalendar().catch(()=>{});
  }catch(e){error(e);}
 }
 
@@ -371,5 +443,5 @@ $('locate').onclick=()=>navigator.geolocation.getCurrentPosition(p=>{center=[p.c
 window.addEventListener('resize',draw);recommendation();setBodyMode();
 if(mode){
  updateModeSwitch();bootstrap(true);let pollTicks=0;
- poll=setInterval(async()=>{try{const fresh=await api('state');if(!actionBusy)state(fresh);if(++pollTicks%5===0)await refreshProfiles();await refreshLive().catch(()=>{});await refreshProcesses().catch(()=>{});updateModeSwitch();}catch(e){error(e);}},2000);
+ poll=setInterval(async()=>{try{const fresh=await api('state');if(!actionBusy)state(fresh);if(++pollTicks%5===0)await refreshProfiles();await refreshLive().catch(()=>{});await refreshProcesses().catch(()=>{});await refreshCalendar().catch(()=>{});updateModeSwitch();}catch(e){error(e);}},2000);
 }
