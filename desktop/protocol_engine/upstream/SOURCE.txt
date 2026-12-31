@@ -1,0 +1,6 @@
+hust-nailong-sports
+https://github.com/flyingpig233-cpu/hust-nailong-sports
+branch: feat/v61-backdated-upload
+commit: 8f842b05fb6445795d7bff29203f69c9ea46f9ed
+license: MIT
+note: upstream repository became unavailable after this snapshot; vendored from a local shallow clone.

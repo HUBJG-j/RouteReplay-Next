@@ -16,8 +16,9 @@ from core import atomic_json
 from completion_calendar import history as calendar_history
 from runtime_context import runtime_context
 from profiles import Profiles, SettingsConflict
+from protocol_engine.service import ProtocolService
 
-VERSION = '1.1.0'
+VERSION = '1.2.0'
 
 
 LATEST_COMPAT_ACTIONS = {
@@ -90,6 +91,7 @@ def latest_compat_response(root, data):
 def make_server(root, data_dir, port=0):
     root = Path(root).resolve()
     profiles = Profiles(root, data_dir)
+    protocols = ProtocolService(root, data_dir, profiles)
     workflow = profiles.get('default')
     token = secrets.token_urlsafe(32)
     action_lock = threading.Lock()
@@ -120,7 +122,7 @@ def make_server(root, data_dir, port=0):
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Referrer-Policy', 'strict-origin-when-cross-origin')
-            self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+            self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
             self.end_headers(); self.wfile.write(content)
 
         def do_GET(self):
@@ -136,6 +138,10 @@ def make_server(root, data_dir, port=0):
                         self.respond(200, {'profiles':profiles.names(),'entries':profiles.overview(),'settings':profiles.settings(self.selected_profile())})
                     elif path == '/api/calendar':
                         self.respond(200, calendar_history(data_dir))
+                    elif path == '/api/protocol/status':
+                        self.respond(200, protocols.status(self.selected_profile()))
+                    elif path == '/api/protocol/batch-status':
+                        self.respond(200, {'batch': protocols.batch_status()})
                     elif path == '/api/ping':
                         self.respond(200, {'version': VERSION, 'root': str(root), 'runtime_context':runtime_context()})
                     elif path == '/api/diagnostics':
@@ -211,6 +217,8 @@ def make_server(root, data_dir, port=0):
                     if not action_lock.acquire(blocking=False):
                         self.respond(409, {'error':'另一个启动操作正在进行，请稍后重试同一请求'});return
                     try:
+                        if any(protocols.busy_for(name) for name in data['profiles'] if isinstance(name, str)):
+                            raise ValueError('所选配置中有协议任务正在运行，未启动任何模拟器回放')
                         payload=profiles.batch_start(data['profiles'],data['request_id'])
                     finally:
                         action_lock.release()
@@ -230,7 +238,39 @@ def make_server(root, data_dir, port=0):
                         pass
                     return
                 workflow=self.selected_workflow()
+                if path.startswith('/api/protocol/'):
+                    name = self.selected_profile()
+                    if path == '/api/protocol/login/start':
+                        if not isinstance(data, dict): raise ValueError('登录请求格式无效')
+                        self.respond(200, protocols.login_start(name, data.get('username',''), data.get('password',''))); return
+                    elif path == '/api/protocol/login/answer':
+                        if not isinstance(data, dict): raise ValueError('验证码请求格式无效')
+                        self.respond(200, protocols.login_answer(name, data.get('id', 0), data.get('value',''))); return
+                    elif path == '/api/protocol/login/cancel':
+                        self.respond(200, protocols.login_cancel(name)); return
+                    elif path == '/api/protocol/logout':
+                        self.respond(200, protocols.logout(name)); return
+                    elif path == '/api/protocol/check':
+                        self.respond(200, protocols.check(name)); return
+                    elif path == '/api/protocol/preview':
+                        self.respond(200, protocols.preview(name)); return
+                    elif path == '/api/protocol/start':
+                        protocols.start(name)
+                        self.respond(200, protocols.status(name)); return
+                    elif path == '/api/protocol/stop':
+                        protocols.stop(name)
+                        self.respond(200, protocols.status(name)); return
+                    elif path == '/api/protocol/sensor-retry':
+                        self.respond(200, protocols.retry_sensor(name)); return
+                    elif path == '/api/protocol/batch-start':
+                        if not isinstance(data, dict) or 'profiles' not in data:
+                            raise ValueError('批量协议启动只接受配置列表')
+                        self.respond(200, {'batch': protocols.batch_start(data['profiles'])}); return
+                    else:
+                        raise ValueError('接口不存在')
                 if path == '/api/settings':
+                    if protocols.busy_for(self.selected_profile()):
+                        raise ValueError('协议任务进行中，不能保存配置')
                     expected=self.headers.get('If-Match')
                     if expected is not None:
                         if not expected.isdecimal():raise ValueError('配置修订号无效')
@@ -241,6 +281,8 @@ def make_server(root, data_dir, port=0):
                     if not action_lock.acquire(blocking=False):
                         self.respond(409, {'error':'新版启动适配正在进行，请等待完成再开始任务'}); return
                     try:
+                        if protocols.busy_for(self.selected_profile()):
+                            raise ValueError('该配置的协议任务正在运行，不能同时启动模拟器回放')
                         if path=='/api/resume':workflow.resume()
                         else:workflow.start(data, new=path == '/api/new')
                     finally:
@@ -251,7 +293,7 @@ def make_server(root, data_dir, port=0):
                     if not action_lock.acquire(blocking=False):
                         self.respond(409, {'error':'启动适配正在进行，请等待完成再退出'}); return
                     try:
-                        if not profiles.can_quit():
+                        if not profiles.can_quit() or not protocols.idle():
                             raise ValueError('请先停止所有配置的流程并等待桥接清理完成，再退出')
                         threading.Thread(target=self.server.shutdown, daemon=True).start()
                     finally:
@@ -266,7 +308,7 @@ def make_server(root, data_dir, port=0):
 
     server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
     server.daemon_threads = True
-    server.workflow, server.profiles, server.token = workflow, profiles, token
+    server.workflow, server.profiles, server.protocols, server.token = workflow, profiles, protocols, token
     return server
 
 

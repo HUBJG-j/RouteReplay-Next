@@ -4,10 +4,11 @@ let token=location.hash.slice(1)||sessionStorage.getItem('routeToken')||'';sessi
 const params=new URLSearchParams(location.search);
 const profile=params.get('profile')||'default';
 const requestedMode=params.get('mode');
-const mode=(requestedMode==='sim'||requestedMode==='debug')?requestedMode:null;
+const mode=(requestedMode==='sim'||requestedMode==='debug'||requestedMode==='protocol')?requestedMode:null;
 history.replaceState(null,'',location.pathname+location.search);
 $('profileName').textContent=profile;
 function urlForProfile(name,modeName){return '/?profile='+encodeURIComponent(name)+'&mode='+modeName;}
+$('enterProtocol').onclick=()=>{location.href=urlForProfile(profile,'protocol');};
 $('enterSim').onclick=()=>{location.href=urlForProfile(profile,'sim');};
 $('enterDebug').onclick=()=>{location.href=urlForProfile(profile,'debug');};
 $('openProfile').onclick=()=>{const name=$('profile').value.trim();if(!/^[A-Za-z0-9_-]{1,32}$/.test(name)){error(new Error('配置编号仅允许 1–32 位字母、数字、_ 或 -'));return;}location.href=urlForProfile(name,mode||'debug');};
@@ -17,6 +18,8 @@ let initialized=false,dirtyVersion=0,savedVersion=0,saveTimer=null,saveQueue=Pro
 let batchBusy=false,batchPending=null,batchLiveId=null;
 let profileEntries=[],anyProfileBusy=false,lastBound='',debugLocked=false,poll=null;
 let calendarData=null,calendarMonth='',calendarSignature='',calendarSelected='';
+let protocolState=null,protocolActionBusy=false,protocolLoginModalOpen=false,protocolFeedback='';
+const protocolBatchSelected=new Set(),protocolBatchInputs=new Map();
 const batchSelected=new Set(),batchInputs=new Map();
 const valueFields=['km','pace','deviation','ramp','loop','direction','instance','mumu_home','sports_version','preset'];
 const flagFields=['random_start','orientation','automatic','fast'];
@@ -30,7 +33,7 @@ function updateProfiles(names,entries=[]){
   if(entry){const row=document.createElement('li');row.textContent=label+' · '+(entry.instance?'实例 '+entry.instance:'尚未绑定实例')+' · '+(phaseNames[entry.phase]||entry.phase)+(entry.busy?'（运行中）':'');$('profileStates').append(row);}
  }
  $('savedProfiles').value=names.includes(selected)?selected:(names.includes(profile)?profile:names[0]);
- renderBatchChoices(names,entries);
+ renderBatchChoices(names,entries);renderProtocolBatchChoices(names,entries);
  profileEntries=entries;anyProfileBusy=entries.some(e=>e.busy);updateModeSwitch();applyDebugLock();
 }
 function updateBatchControls(){
@@ -247,19 +250,15 @@ async function api(path,data,extraHeaders={}){
  const result=await response.json();if(!response.ok){const failure=new Error(result.error||result.message||'请求失败');failure.status=response.status;failure.payload=result;throw failure;}return result;
 }
 function error(e){$('error').textContent=e.message||String(e);}
-function isAnyBusy(){return anyProfileBusy||!!lastState?.busy||actionBusy||latestBusy||batchBusy;}
+function protocolBusy(){return protocolActionBusy||!!(protocolState&&((protocolState.job||{}).status==='running'||(protocolState.batch||{}).running||(protocolState.login||{}).status==='running'));}
+function isAnyBusy(){return anyProfileBusy||!!lastState?.busy||actionBusy||latestBusy||batchBusy||protocolBusy();}
 function updateModeSwitch(){
  const btn=$('modeSwitch');if(!btn||!mode)return;
- if(mode==='sim'){
-  const busy=isAnyBusy();
-  btn.disabled=busy;
-  btn.textContent=busy?'模拟运行中，禁止切换调试配置':'切换到调试配置模式';
-  btn.title=busy?'请先停止模拟任务':'进入调试配置模式';
- }else{
-  btn.disabled=false;
-  btn.textContent='切换到启动模拟模式';
-  btn.title='进入启动模拟模式';
- }
+ const order=['protocol','sim','debug'],names={protocol:'协议模式',sim:'模拟器回放',debug:'配置模式'};
+ const next=order[(order.indexOf(mode)+1)%order.length],busy=isAnyBusy();
+ btn.disabled=busy&&mode!=='debug';
+ btn.textContent=busy&&mode!=='debug'?'运行中，禁止切换模式':'切换到'+names[next];
+ btn.title=busy&&mode!=='debug'?'请先停止当前任务':'进入'+names[next];
 }
 function applyDebugLock(){
  const locked=mode==='debug'&&isAnyBusy();
@@ -269,7 +268,7 @@ function applyDebugLock(){
  if(root&&root.querySelectorAll){
   root.querySelectorAll('[data-mode="debug"] input,[data-mode="debug"] select,[data-mode="debug"] textarea,[data-mode="debug"] button').forEach(el=>{el.disabled=locked;});
  }
- if(locked)$('saveStatus').textContent='模拟运行中，禁止调试配置';
+ if(locked)$('saveStatus').textContent='运行中，禁止调试配置';
 }
 function currentInstanceText(){
  const sel=$('instance');if(!sel)return '';
@@ -285,19 +284,15 @@ function renderSimSummary(){
  el.replaceChildren(...items.map(([k,v])=>{const d=document.createElement('div');d.className='summary-item';const label=document.createElement('span');label.textContent=k;const strong=document.createElement('strong');strong.textContent=v;d.append(label,strong);return d;}));
 }
 function setBodyMode(){
- if(!mode){document.body.classList.add('gate');document.body.classList.remove('mode-sim','mode-debug');return;}
- document.body.classList.remove('gate');document.body.classList.toggle('mode-sim',mode==='sim');document.body.classList.toggle('mode-debug',mode==='debug');
- $('modeBadge').textContent=mode==='sim'?'启动模拟模式 · 参数只读':'调试配置模式 · 仅编辑参数';
+ if(!mode){document.body.classList.add('gate');document.body.classList.remove('mode-sim','mode-debug','mode-protocol');return;}
+ document.body.classList.remove('gate');document.body.classList.toggle('mode-protocol',mode==='protocol');document.body.classList.toggle('mode-sim',mode==='sim');document.body.classList.toggle('mode-debug',mode==='debug');
+ $('modeBadge').textContent=mode==='protocol'?'协议模式 · 纯协议直接提交':mode==='sim'?'模拟器回放 · 参数只读':'配置模式 · 仅编辑参数';
 }
 $('modeSwitch').onclick=async()=>{
- if(!mode)return;
- if(mode==='sim'){
-  if(isAnyBusy())return;
-  location.href=urlForProfile(profile,'debug');
- }else{
-  await saveSettingsNow().catch(()=>{});
-  location.href=urlForProfile(profile,'sim');
- }
+ if(!mode||(mode!=='debug'&&isAnyBusy()))return;
+ const order=['protocol','sim','debug'],next=order[(order.indexOf(mode)+1)%order.length];
+ if(mode==='debug')await saveSettingsNow().catch(()=>{});
+ location.href=urlForProfile(profile,next);
 };
 function paceSeconds(){const m=/^(\d{1,2}):([0-5]\d)$/.exec($('pace').value.trim());if(!m)throw new Error('配速格式例如 6:00');return Number(m[1])*60+Number(m[2]);}
 function recommendation(){try{const seconds=paceSeconds();if(seconds<36||seconds>3600)throw new Error('配速范围 0:36–60:00');const mean=3600/seconds,f=Math.min(.05,Math.max(0,1-mean/100)),format=x=>{const v=Math.round(x);return Math.floor(v/60)+':'+String(v%60).padStart(2,'0');};$('recommend').textContent=`配速区间 ${format(seconds*(1-f))}–${format(seconds*(1+f))} / km（自动生成）`;}catch(e){$('recommend').textContent=e.message;}}
@@ -332,7 +327,7 @@ function renderCalendarDetail(){
   const row=document.createElement('div');row.className='cal-entry';
   const time=document.createElement('time');time.textContent=entry.time||String(entry.ts||'').slice(11,19);
   const chip=document.createElement('span');chip.className='cal-chip';chip.textContent=entry.profile;
-  const text=document.createElement('span');text.textContent='完整完成 1 次（结束确认成功）';
+  const text=document.createElement('span');text.textContent=entry.mode==='protocol'?'协议 · 待审（提交成功计 1 次）':'模拟器 · 已确认结束（计 1 次）';
   row.append(time,chip,text);box.append(row);
  }
 }
@@ -378,7 +373,7 @@ function renderCalendar(){
  renderCalendarDetail();
 }
 async function refreshCalendar(){
- if(mode!=='sim')return;
+ if(mode!=='sim'&&mode!=='protocol')return;
  const data=await api('calendar');
  const signature=JSON.stringify(data);
  if(signature===calendarSignature&&calendarData)return;
@@ -388,6 +383,156 @@ async function refreshCalendar(){
 $('calPrev').onclick=()=>{if(!calendarData)return;const [year,month]=calendarMonth.split('-').map(Number),prev=month===1?[year-1,12]:[year,month-1];calendarMonth=prev[0]+'-'+String(prev[1]).padStart(2,'0');calendarSelected='';renderCalendar();};
 $('calNext').onclick=()=>{if(!calendarData)return;const [year,month]=calendarMonth.split('-').map(Number),next=month===12?[year+1,1]:[year,month+1];calendarMonth=next[0]+'-'+String(next[1]).padStart(2,'0');calendarSelected='';renderCalendar();};
 $('calToday').onclick=()=>{if(!calendarData)return;calendarMonth=(calendarData.today||localDateKey()).slice(0,7);calendarSelected='';renderCalendar();};
+function protocolBusyForUi(){return protocolActionBusy||!!(protocolState&&((protocolState.job||{}).status==='running'||(protocolState.batch||{}).running||(protocolState.login||{}).status==='running'));}
+function updateProtocolBatchControls(){
+ const btn=$('protocolBatchStart');if(!btn)return;
+ btn.disabled=protocolActionBusy||protocolLoginModalOpen||!protocolBatchSelected.size||!!(protocolState?.batch?.running);
+ for(const id of ['protocolBatchSelectAll','protocolBatchClear']){const el=$(id);if(el)el.disabled=protocolActionBusy||protocolLoginModalOpen;}
+ for(const input of protocolBatchInputs.values())input.disabled=protocolActionBusy||protocolLoginModalOpen;
+}
+function renderProtocolBatchChoices(names,entries){
+ const box=$('protocolBatchChoices');if(!box)return;
+ box.replaceChildren();protocolBatchInputs.clear();
+ for(const name of [...protocolBatchSelected])if(!names.includes(name))protocolBatchSelected.delete(name);
+ for(const name of names){
+  const entry=(entries||[]).find(e=>e.name===name),row=document.createElement('label'),input=document.createElement('input');
+  input.type='checkbox';input.checked=protocolBatchSelected.has(name);input.setAttribute?.('aria-label','协议批量 '+name);
+  input.onchange=()=>{if(input.checked)protocolBatchSelected.add(name);else protocolBatchSelected.delete(name);updateProtocolBatchControls();};
+  row.append(input,document.createTextNode(name+(entry?.instance?' · 实例 '+entry.instance:'')));
+  box.append(row);protocolBatchInputs.set(name,input);
+ }
+ updateProtocolBatchControls();
+}
+function renderProtocolSummary(){
+ const el=$('protocolSummary');if(!el)return;
+ const s=protocolState?.summary,parts=[];
+ if(s){parts.push(['当前配置',profile],['目标公里数',(s.km??'-')+' km'],['配速',(s.pace||'-')+' / km'],['路线',s.points+' 个点 · '+s.loop],['方向',s.direction],['体育应用',s.sports_version||'-'],['随机起点',s.random_start?'是':'否']);}
+ else parts.push(['当前配置',profile],['参数','尚未保存或无法读取']);
+ el.replaceChildren(...parts.map(([k,v])=>{const d=document.createElement('div');d.className='summary-item';const label=document.createElement('span');label.textContent=k;const strong=document.createElement('strong');strong.textContent=v;d.append(label,strong);return d;}));
+}
+function renderLoginModal(){
+ const modal=$('loginModal');if(!modal||modal.hidden)return;
+ const login=protocolState?.login||{},challenge=login.challenge;
+ const cred=$('loginCredentials'),chal=$('loginChallenge');
+ if(challenge){
+  cred.hidden=true;chal.hidden=false;
+  $('loginChallengeMessage').textContent=challenge.message||(challenge.kind==='captcha'?'请输入图形验证码':'请输入动态验证码');
+  if(challenge.kind==='captcha'){$('loginCaptcha').src=challenge.image||'';$('loginCaptcha').hidden=false;}else $('loginCaptcha').hidden=true;
+  $('loginModalSubmit').textContent='提交验证码';
+  $('loginModalSubmit').disabled=protocolActionBusy;
+  $('loginModalMessage').textContent='';
+ }else{
+  chal.hidden=true;cred.hidden=false;$('loginCaptcha').hidden=true;
+  $('loginModalSubmit').textContent='开始登录';
+  $('loginModalSubmit').disabled=protocolActionBusy||login.status==='running';
+  $('loginModalMessage').textContent=login.status==='failed'?('登录失败：'+(login.message||'')):login.status==='running'?(login.message||'正在登录…'):'';
+ }
+}
+function openLoginModal(){
+ const modal=$('loginModal');if(!modal)return;
+ protocolLoginModalOpen=true;modal.hidden=false;
+ $('loginUsername').value=protocolState?.username||$('loginUsername').value||'';$('loginPassword').value='';$('loginChallengeInput').value='';$('loginModalMessage').textContent='';
+ renderLoginModal();updateProtocolBatchControls();
+}
+function closeLoginModal(){
+ const modal=$('loginModal');if(!modal)return;
+ protocolLoginModalOpen=false;modal.hidden=true;$('loginPassword').value='';$('loginChallengeInput').value='';$('loginModalMessage').textContent='';
+ updateProtocolBatchControls();
+}
+function renderProtocol(){
+ const data=protocolState;if(!data||mode!=='protocol')return;
+ const login=data.login||{},job=data.job||{},batch=data.batch||null;
+ let loginText='尚未登录';
+ if(data.logged_in)loginText='已登录：'+(data.username||'')+(data.display_name?'（'+data.display_name+'）':'');
+ else if(data.expired)loginText='登录已过期，请重新登录';
+ if(login.status==='running')loginText=login.challenge?('等待输入'+(login.challenge.kind==='captcha'?'图形验证码':'动态验证码')):(login.message||'正在登录…');
+ else if(login.status==='failed')loginText='登录失败：'+(login.message||'');
+ else if(login.status==='cancelled')loginText='登录已取消';
+ $('protocolLoginStatus').textContent=loginText;
+ const vp=data.version_profile;$('protocolVersionBadge').textContent=vp?('体育应用 '+vp.label+' · '+vp.sensor_hz+' Hz'):'体育应用版本未配置';
+ renderProtocolSummary();
+ $('protocolConfigWarning').textContent=data.config_error||'';
+ const jobRunning=job.status==='running',loginRunning=login.status==='running',batchRunning=!!(batch&&batch.running);
+ $('protocolLogin').disabled=jobRunning||protocolActionBusy||loginRunning;
+ $('protocolLogout').disabled=!data.logged_in||jobRunning||protocolActionBusy||loginRunning;
+ $('protocolCheck').disabled=jobRunning||protocolActionBusy||!data.logged_in||!!data.config_error;
+ $('protocolPreview').disabled=jobRunning||protocolActionBusy||!!data.config_error;
+ $('protocolStart').disabled=jobRunning||protocolActionBusy||loginRunning||!!data.config_error||!data.logged_in||!!data.emulator_busy||batchRunning;
+ $('protocolStop').disabled=!jobRunning||protocolActionBusy;
+ $('protocolSensorRetry').disabled=protocolActionBusy||!(job.status==='complete'&&job.sensor_ok===false);
+ $('protocolQuit').disabled=protocolActionBusy||jobRunning||loginRunning||batchRunning;
+ $('protocolResult').textContent=protocolFeedback||job.message||'';
+ $('protocolJobLogs').textContent=(job.logs&&job.logs.length?job.logs.join('\n'):(job.message||'尚未开始协议任务'));
+ if(batch){
+  $('protocolBatchStatus').textContent=(batch.message||'')+(batch.names?' · 配置：'+batch.names.join('、'):'');
+  const list=$('protocolBatchResults');list.replaceChildren();
+  for(const row of (batch.results||[])){const li=document.createElement('li');li.textContent=row.name+'：'+(row.status||'')+' · '+(row.message||'');list.append(li);}
+ }else{$('protocolBatchStatus').textContent='';$('protocolBatchResults').replaceChildren();}
+ updateProtocolBatchControls();
+ if(login.challenge){if($('loginModal').hidden)openLoginModal();renderLoginModal();}
+ else if(protocolLoginModalOpen){if(login.status==='success'){closeLoginModal();}else renderLoginModal();}
+}
+async function refreshProtocol(){
+ if(mode!=='protocol')return;
+ const data=await api('protocol/status');protocolState=data;renderProtocol();updateModeSwitch();
+}
+async function protocolAction(path,payload,confirmText){
+ if(protocolActionBusy)return false;
+ if(confirmText&&!window.confirm(confirmText))return false;
+ protocolActionBusy=true;if(protocolState)renderProtocol();
+ try{
+  const result=await api(path,payload||{});
+  if(['protocol/start','protocol/stop','protocol/sensor-retry','protocol/logout','protocol/login/cancel','protocol/login/start','protocol/login/answer'].includes(path)){protocolState=result;if(path==='protocol/start')protocolFeedback='';if(path==='protocol/logout')closeLoginModal();}
+  else if(path==='protocol/batch-start'){if(protocolState)protocolState.batch=result.batch;else protocolState=result;}
+  else if(path==='protocol/check'){protocolFeedback='自检：'+(result.ok?'通过':'未通过')+' · '+(result.message||'')+(result.logs&&result.logs.length?'\n'+result.logs.join('\n'):'');}
+  else if(path==='protocol/preview'){protocolFeedback='预览生成成功（未上传）：'+result.distance_km+' km · '+result.duration+' · '+result.avg_pace+' /km · '+result.points+' 个点';}
+  $('error').textContent='';
+ }catch(e){error(e);protocolFeedback='操作失败：'+e.message;}
+ finally{protocolActionBusy=false;await refreshProtocol().catch(()=>{});if(protocolState)renderProtocol();}
+ return true;
+}
+function protocolConfirmText(){
+ const s=protocolState?.summary||{},who=protocolState?.username||'';
+ return '确认使用账号 '+(who||'')+' 向学校体育系统提交 1 次记录？\n目标 '+((s.km??'-'))+' km，配速 '+(s.pace||'-')+' /km，体育应用 '+(s.sports_version||'-')+'。\n提交成功会计入完成日历（待审）1 次，提交请求不会自动重试。';
+}
+$('protocolLogin').onclick=openLoginModal;
+$('protocolLogout').onclick=()=>protocolAction('protocol/logout',{},'退出后将清除本机加密保存的协议会话，确定继续？');
+$('protocolCheck').onclick=()=>protocolAction('protocol/check',{});
+$('protocolPreview').onclick=()=>protocolAction('protocol/preview',{});
+$('protocolStart').onclick=()=>protocolAction('protocol/start',{},protocolConfirmText());
+$('protocolStop').onclick=()=>protocolAction('protocol/stop',{});
+$('protocolSensorRetry').onclick=()=>protocolAction('protocol/sensor-retry',{});
+$('protocolQuit').onclick=async()=>{if(protocolBusyForUi())return;try{await api('quit',{});$('protocolResult').textContent='电脑控制程序已退出，可以关闭页面';clearInterval(poll);}catch(e){error(e);}};
+$('protocolBatchSelectAll').onclick=()=>{for(const [name,input] of protocolBatchInputs){protocolBatchSelected.add(name);input.checked=true;}updateProtocolBatchControls();};
+$('protocolBatchClear').onclick=()=>{protocolBatchSelected.clear();for(const input of protocolBatchInputs.values())input.checked=false;updateProtocolBatchControls();};
+$('protocolBatchStart').onclick=async()=>{
+ if(protocolActionBusy)return;
+ const names=[...protocolBatchInputs.keys()].filter(name=>protocolBatchSelected.has(name));
+ if(!names.length){error(new Error('请先勾选要批量协议提交的配置'));return;}
+ if(!window.confirm('确认按顺序向学校体育系统提交这些配置？\n'+names.join('、')+'\n每个配置成功会各自计入完成日历（待审）1 次，不会自动重试。'))return;
+ protocolActionBusy=true;renderProtocol();
+ try{const result=await api('protocol/batch-start',{profiles:names});if(protocolState)protocolState.batch=result.batch;else protocolState=result;$('error').textContent='';}
+ catch(e){error(e);}finally{protocolActionBusy=false;await refreshProtocol().catch(()=>{});}
+};
+$('loginModalSubmit').onclick=async()=>{
+ if(protocolActionBusy)return;
+ const challenge=protocolState?.login?.challenge;
+ if(challenge){
+  const value=$('loginChallengeInput').value.trim();if(!value){$('loginModalMessage').textContent='请输入验证码';return;}
+  await protocolAction('protocol/login/answer',{id:challenge.id,value});
+ }else{
+  const username=$('loginUsername').value.trim(),password=$('loginPassword').value;
+  if(!username||!password){$('loginModalMessage').textContent='请输入学号和密码';return;}
+  const ok=await protocolAction('protocol/login/start',{username,password});
+  if(ok)$('loginPassword').value='';
+ }
+};
+$('loginModalCancel').onclick=async()=>{
+ const running=protocolState?.login?.status==='running';
+ closeLoginModal();
+ if(running)await protocolAction('protocol/login/cancel',{}).catch(()=>{});
+};
+
 async function bootstrap(first=false){
  try{
   const data=await api('bootstrap');presets=data.presets;
@@ -414,7 +559,9 @@ async function bootstrap(first=false){
   state(data.state);
   renderSimSummary();
   if(data.environment_error)error(new Error('模拟器检测失败：'+data.environment_error));
-  refreshLive().catch(()=>{});refreshProcesses().catch(()=>{});refreshCalendar().catch(()=>{});
+  if(mode==='protocol')refreshProtocol().catch(()=>{});else refreshLive().catch(()=>{});
+ if(mode!=='protocol')refreshProcesses().catch(()=>{});
+ refreshCalendar().catch(()=>{});
  }catch(e){error(e);}
 }
 
@@ -443,5 +590,5 @@ $('locate').onclick=()=>navigator.geolocation.getCurrentPosition(p=>{center=[p.c
 window.addEventListener('resize',draw);recommendation();setBodyMode();
 if(mode){
  updateModeSwitch();bootstrap(true);let pollTicks=0;
- poll=setInterval(async()=>{try{const fresh=await api('state');if(!actionBusy)state(fresh);if(++pollTicks%5===0)await refreshProfiles();await refreshLive().catch(()=>{});await refreshProcesses().catch(()=>{});await refreshCalendar().catch(()=>{});updateModeSwitch();}catch(e){error(e);}},2000);
+ poll=setInterval(async()=>{try{if(mode==='protocol'){await refreshProtocol();if(++pollTicks%5===0)await refreshProfiles();}else{const fresh=await api('state');if(!actionBusy)state(fresh);if(++pollTicks%5===0)await refreshProfiles();await refreshLive().catch(()=>{});await refreshProcesses().catch(()=>{});}await refreshCalendar().catch(()=>{});updateModeSwitch();}catch(e){error(e);}},2000);
 }

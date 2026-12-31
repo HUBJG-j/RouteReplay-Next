@@ -8,16 +8,17 @@ const liveBatch={available:true,request_id:'e'.repeat(32),profiles:['one','two']
  {name:'one',dispatch_status:'started',phase:'failed',busy:false,message:'Command timed out',error:'mumu-cli timed out after 30 seconds',instance:'15',job:'a'.repeat(32),steps:{mumu:{status:'running',message:'等待 MuMu 主程序'}},processes:[liveProcess]},
  {name:'two',dispatch_status:'started',phase:'complete',busy:false,message:'已完成',error:'',instance:'16',job:'b'.repeat(32),steps:{},processes:[]}]};
 const liveDiagnostics={profile:'one',phase:'failed',busy:false,message:'Command timed out',error:'mumu-cli timed out after 30 seconds',steps:{mumu:{status:'running',message:'等待 MuMu 主程序'}},running:[liveProcess],recent:[{...liveProcess,status:'timeout',returncode:-9,error:'command timed out after 30 seconds'}],logs:{'relay.log':{size:14,tail:'relay started\n'}}};
-const calendarFixture={today:'2026-12-22',profiles:['one','two'],days:{'2026-12-17':{count:2,profiles:{one:1,two:1},entries:[{profile:'one',ts:'2026-12-17T13:41:01+08:00',time:'13:41:01'},{profile:'two',ts:'2026-12-17T13:40:40+08:00',time:'13:40:40'}]},'2026-12-22':{count:3,profiles:{one:2,two:1},entries:[{profile:'one',ts:'2026-12-22T22:20:00+08:00',time:'22:20:00'},{profile:'one',ts:'2026-12-22T22:30:00+08:00',time:'22:30:00'},{profile:'two',ts:'2026-12-22T22:25:00+08:00',time:'22:25:00'}]}}};
+const calendarFixture={today:'2026-12-22',profiles:['one','two'],days:{'2026-12-17':{count:2,profiles:{one:1,two:1},entries:[{profile:'one',ts:'2026-12-17T13:41:01+08:00',time:'13:41:01',mode:'emulator',status:'confirmed'},{profile:'two',ts:'2026-12-17T13:40:40+08:00',time:'13:40:40',mode:'emulator',status:'confirmed'}]},'2026-12-22':{count:3,profiles:{one:2,two:1},entries:[{profile:'one',ts:'2026-12-22T22:20:00+08:00',time:'22:20:00',mode:'protocol',status:'pending',sport_id:'s1',version:'1.2.1',sensor_ok:true},{profile:'one',ts:'2026-12-22T22:30:00+08:00',time:'22:30:00',mode:'emulator',status:'confirmed'},{profile:'two',ts:'2026-12-22T22:25:00+08:00',time:'22:25:00',mode:'emulator',status:'confirmed'}]}}};
 function panel(opts={}){
  const search=opts.search!==undefined?opts.search:'?profile=one&mode=sim';
  const requests=[],opened=[],listeners={},windowListeners={};
- const fixture={saved:opts.saved||null,revision:0,batchRequests:[],copied:''};
+ const fixture={saved:opts.saved||null,revision:0,batchRequests:[],copied:'',protocol:opts.protocol||{profile:'one',logged_in:true,expired:false,username:'U123',display_name:'测试',login:{status:'idle',message:'',challenge:null},job:{id:'',status:'idle',stage:'',message:'尚未开始协议上传',logs:[]},version:'1.2.1',version_profile:{version:'1.2.1',label:'1.2.1 学校新版',sensor_hz:20},summary:{km:2.1,pace:'4:10',points:12,loop:'成环',direction:'按选点顺序',random_start:true,sports_version:'1.2.1'},config_error:'',emulator_busy:false,batch:null}};
  const makeEl=()=>{const el={value:'',checked:false,textContent:'',className:'',options:[],children:[],disabled:false,
   replaceChildren(...items){this.options=items;this.children=items;this.value=items[0]?.value||'';},
   add(option){if(!this.options.length)this.value=option.value;this.options.push(option);},
   append(...nodes){this.children.push(...nodes);},querySelectorAll:()=>[],getContext:()=>drawing,getBoundingClientRect:()=>({width:400,height:300}),setPointerCapture:noop};return el;};
  const elements=new Map(ids.map(id=>[id,makeEl()]));
+ for(const id of ['loginModal','loginChallenge','loginCaptcha'])elements.get(id).hidden=true;
  for(const [id,value]of Object.entries({pace:'4:10',km:'2.1',deviation:'0',ramp:'0',loop:'true',direction:'0',sports_version:'1.2.1',instance:''}))elements.get(id).value=value;
  for(const id of ['random_start','automatic','fast'])elements.get(id).checked=true;
  const bodyClasses=new Set(['gate']);
@@ -26,7 +27,7 @@ function panel(opts={}){
  const context=vm.createContext({
   document:{body,getElementById:id=>{assert(elements.has(id),'Unknown DOM id '+id);return elements.get(id);},createElement:()=>makeEl(),createTextNode:x=>x,addEventListener:(name,fn)=>listeners[name]=fn},
   location,history:{replaceState:noop},sessionStorage:{getItem:()=>null,setItem:noop},
-  window:{open:u=>opened.push(u),addEventListener:(name,fn)=>windowListeners[name]=fn},navigator:{clipboard:{writeText:async text=>{fixture.copied=text;}}},devicePixelRatio:1,
+  window:{open:u=>opened.push(u),confirm:()=>true,addEventListener:(name,fn)=>windowListeners[name]=fn},navigator:{clipboard:{writeText:async text=>{fixture.copied=text;}}},devicePixelRatio:1,
   Image:class{},Option:class{constructor(text,value){this.text=text;this.value=value;}},URLSearchParams,console,crypto:require('crypto'),
   setInterval:()=>1,clearInterval:noop,setTimeout:()=>1,clearTimeout:noop,
   fetch:async(url,options)=>{
@@ -43,6 +44,16 @@ function panel(opts={}){
    }
    else if(url.startsWith('/api/profiles?'))data={profiles:names,entries:[],settings:{draft:fixture.saved,revision:fixture.revision}};
    else if(url.startsWith('/api/calendar?'))data=calendarFixture;
+   else if(url.startsWith('/api/protocol/status?'))data=fixture.protocol;
+   else if(url.startsWith('/api/protocol/login/start?')){fixture.protocol.login={status:'running',message:'正在登录…',challenge:{id:1,kind:'captcha',image:'data:image/png;base64,AAAA',message:'请输入图形验证码'}};data=fixture.protocol;}
+   else if(url.startsWith('/api/protocol/login/answer?')){fixture.protocol.login={status:'success',message:'登录成功，凭证已加密保存',challenge:null};fixture.protocol.logged_in=true;data=fixture.protocol;}
+   else if(url.startsWith('/api/protocol/login/cancel?')){fixture.protocol.login={status:'cancelled',message:'登录已取消',challenge:null};data=fixture.protocol;}
+   else if(url.startsWith('/api/protocol/logout?')){fixture.protocol.logged_in=false;fixture.protocol.username='';fixture.protocol.login={status:'idle',message:'已退出协议登录',challenge:null};data=fixture.protocol;}
+   else if(url.startsWith('/api/protocol/check?'))data={ok:true,message:'ok',server_time:1,in_sport_time:true,logs:['[自检] ok']};
+   else if(url.startsWith('/api/protocol/preview?'))data={ok:true,version:'1.2.1',distance_km:'2.1',duration:'00:08:30',points:509,avg_speed:'14.85',avg_pace:"04'03''",logs:['[生成] preview']};
+   else if(url.startsWith('/api/protocol/start?')){fixture.protocol.job={id:'j1',status:'running',stage:'prepare',message:'正在检查账号与参数…',logs:['[服务器] test']};data=fixture.protocol;}
+   else if(url.startsWith('/api/protocol/stop?')){fixture.protocol.job={id:'j1',status:'cancelled',stage:'prepare',message:'已取消',logs:[]};data=fixture.protocol;}
+   else if(url.startsWith('/api/protocol/batch-start?')){const bodyObj=JSON.parse(options.body);fixture.protocol.batch={id:'b1',running:true,names:bodyObj.profiles,message:'批量协议任务正在运行',results:[]};data={batch:fixture.protocol.batch};}
    else if(['/api/resume?','/api/stop?'].some(prefix=>url.startsWith(prefix)))data={phase:'paused',busy:false,message:'Paused',steps:{},config:{km:3}};
    else if(url.startsWith('/api/batch-status?'))data=liveBatch;
    else if(url.startsWith('/api/processes?'))data={processes:[{profile:'one',...liveProcess}]};
@@ -62,11 +73,12 @@ async function main(){
  assert(/<option value="1\.2\.1" selected>/.test(html));
  assert(/id="km"[^>]*value="2\.1"/.test(html));
  assert(/id="pace"[^>]*value="4:10"/.test(html));
- assert(html.includes('modeGate')&&html.includes('enterSim')&&html.includes('enterDebug')&&html.includes('modeSwitch'));
+ assert(html.includes('modeGate')&&html.includes('enterProtocol')&&html.includes('enterSim')&&html.includes('enterDebug')&&html.includes('modeSwitch'));
  // Gate mode: only two mode choices, no API calls
  const gate=panel({search:''});await new Promise(setImmediate);
  assert(gate.bodyClasses.has('gate'));
  assert.strictEqual(gate.requests.length,0);
+ gate.elements.get('enterProtocol').onclick();assert(gate.location.href.includes('/?profile=default&mode=protocol'));
  gate.elements.get('enterSim').onclick();assert(gate.location.href.includes('/?profile=default&mode=sim'));
  gate.elements.get('enterDebug').onclick();assert(gate.location.href.includes('mode=debug'));
  // Simulation mode
@@ -153,7 +165,7 @@ async function main(){
  dbg.elements.get('km').value='9';dbg.listeners.input({target:{id:'km'}});await vm.runInContext('saveSettingsNow()',dbg.context);
  assert.strictEqual(JSON.stringify(dbg.fixture.saved),savedSnapshot);
  await dbg.elements.get('modeSwitch').onclick();
- assert(dbg.location.href.includes('profile=one')&&dbg.location.href.includes('mode=sim'));
+ assert(dbg.location.href.includes('profile=one')&&dbg.location.href.includes('mode=protocol'));
  // Debug mode: conflict detection still works
  const dbg2=panel({search:'?profile=one&mode=debug',saved:{values:{km:'2.1',pace:'4:10',deviation:'0',ramp:'0',loop:'true',direction:'0',instance:'',mumu_home:'',sports_version:'1.2.1',preset:''},flags:{random_start:true,orientation:false,automatic:true,fast:true},points:[[30.51,114.4],[30.52,114.41]]}});
  await new Promise(setImmediate);
@@ -162,7 +174,34 @@ async function main(){
  await dbg2.elements.get('loadSettings').onclick();
  assert.strictEqual(dbg2.elements.get('km').value,'2.1');
  assert(!dbg2.requests.some(r=>r.url.startsWith('/api/latest-compat?')||r.url.startsWith('/api/start?')||r.url.startsWith('/api/new?')));
- console.log('Panel passed: mode gate, sim/debug separation, direct profile open, last-used instance display, defaults, completion calendar, live monitor refresh/preserve, process/diagnostic copy, mode-switch guard and debug lock.');
+  // Protocol mode: login challenge, preview, upload confirmation, calendar marker
+ const proto=panel({search:'?profile=one&mode=protocol'});await new Promise(setImmediate);
+ assert(proto.bodyClasses.has('mode-protocol'));
+ assert(proto.elements.get('protocolLoginStatus').textContent.includes('已登录')&&proto.elements.get('protocolSummary').children.length>=6);
+ assert.strictEqual(proto.elements.get('protocolStart').disabled,false);
+ await proto.elements.get('protocolLogin').onclick();
+ assert.strictEqual(proto.elements.get('loginModal').hidden,false);
+ proto.elements.get('loginUsername').value='U123';proto.elements.get('loginPassword').value='secret';
+ await proto.elements.get('loginModalSubmit').onclick();await new Promise(setImmediate);
+ assert(proto.requests.some(r=>r.url.startsWith('/api/protocol/login/start?')));
+ assert(proto.elements.get('loginChallenge').hidden===false&&proto.elements.get('loginCaptcha').src.includes('data:image/png'));
+ proto.elements.get('loginChallengeInput').value='AB12';
+ await proto.elements.get('loginModalSubmit').onclick();await new Promise(setImmediate);
+ assert(proto.requests.some(r=>r.url.startsWith('/api/protocol/login/answer?')));
+ assert.strictEqual(proto.elements.get('loginModal').hidden,true);
+ await proto.elements.get('protocolPreview').onclick();
+ assert(proto.elements.get('protocolResult').textContent.includes('预览生成成功'));
+ assert(proto.requests.some(r=>r.url.startsWith('/api/protocol/preview?')));
+ await proto.elements.get('protocolStart').onclick();
+ assert(proto.requests.some(r=>r.url.startsWith('/api/protocol/start?')));
+ assert(proto.elements.get('protocolStart').disabled,true);
+ const cal=panel({search:'?profile=one&mode=protocol'});await new Promise(setImmediate);
+ await vm.runInContext('refreshCalendar()',cal.context);
+ const protoDay22=cal.elements.get('calGrid').children.find(c=>c.title&&c.title.startsWith('2026-12-22'));
+ protoDay22.onclick();assert(JSON.stringify(cal.elements.get('calDetail')).includes('协议 · 待审'));
+ const proto2=panel({search:'?profile=one&mode=protocol',protocol:{profile:'one',logged_in:false,expired:false,username:'',display_name:'',login:{status:'idle',message:'',challenge:null},job:{id:'',status:'idle',stage:'',message:'尚未开始协议上传',logs:[]},version:'1.2.1',version_profile:{label:'1.2.1 学校新版',sensor_hz:20},summary:{km:2.1,pace:'4:10',points:12,loop:'成环',direction:'按选点顺序',random_start:true,sports_version:'1.2.1'},config_error:'目标里程不足',emulator_busy:false,batch:null}});await new Promise(setImmediate);
+ assert.strictEqual(proto2.elements.get('protocolStart').disabled,true);assert(proto2.elements.get('protocolConfigWarning').textContent.includes('目标里程'));
+ console.log('Panel passed: mode gate, three-mode separation, direct profile open, last-used instance display, defaults, completion calendar, protocol login/preview/upload flow, live monitor refresh/preserve, process/diagnostic copy, mode-switch guard and debug lock.');
 }
 function optsBatchRejectTest(sim){
  sim.fixture.batchMode='reject';
