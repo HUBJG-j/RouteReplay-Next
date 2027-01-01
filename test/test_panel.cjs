@@ -74,6 +74,7 @@ async function main(){
  assert(/id="km"[^>]*value="2\.1"/.test(html));
  assert(/id="pace"[^>]*value="4:10"/.test(html));
  assert(html.includes('modeGate')&&html.includes('enterProtocol')&&html.includes('enterSim')&&html.includes('enterDebug')&&html.includes('modeSwitch'));
+ assert(!html.includes('line truncated'));
  // Gate mode: only two mode choices, no API calls
  const gate=panel({search:''});await new Promise(setImmediate);
  assert(gate.bodyClasses.has('gate'));
@@ -140,13 +141,13 @@ async function main(){
  // Busy simulation blocks mode switch
  vm.runInContext("state({phase:'simulation',busy:true,message:'running',steps:{},config:{km:2.1},resolved_instance:'15'})",context);
  assert.strictEqual(elements.get('modeSwitch').disabled,true);
- assert(elements.get('modeSwitch').textContent.includes('禁止切换'));
+ assert(elements.get('modeSwitch').textContent.includes('不能回到主界面'));
  const beforeHref=sim.location.href;await elements.get('modeSwitch').onclick();
  assert.strictEqual(sim.location.href,beforeHref);
  vm.runInContext("state({phase:'idle',busy:false,message:'Idle',steps:{},config:null,resolved_instance:'15'})",context);
  assert.strictEqual(elements.get('modeSwitch').disabled,false);
  await elements.get('modeSwitch').onclick();
- assert(sim.location.href.includes('profile=one')&&sim.location.href.includes('mode=debug'));
+ assert(sim.location.href.includes('profile=one')&&!sim.location.href.includes('mode='));
  // Debug config mode
  const dbg=panel({search:'?profile=one&mode=debug',saved:{values:{km:'2.1',pace:'4:10',deviation:'0',ramp:'0',loop:'true',direction:'0',instance:'',mumu_home:'F:\\MuMu',sports_version:'1.2.1',preset:''},flags:{random_start:true,orientation:false,automatic:true,fast:true},points:[[30.51,114.4],[30.52,114.41]]}});
  await new Promise(setImmediate);
@@ -164,8 +165,10 @@ async function main(){
  const savedSnapshot=JSON.stringify(dbg.fixture.saved);
  dbg.elements.get('km').value='9';dbg.listeners.input({target:{id:'km'}});await vm.runInContext('saveSettingsNow()',dbg.context);
  assert.strictEqual(JSON.stringify(dbg.fixture.saved),savedSnapshot);
- await dbg.elements.get('modeSwitch').onclick();
- assert(dbg.location.href.includes('profile=one')&&dbg.location.href.includes('mode=protocol'));
+ assert.strictEqual(dbg.elements.get('modeSwitch').disabled,true);
+ assert(dbg.elements.get('modeSwitch').textContent.includes('不能回到主界面'));
+ const beforeDbg=dbg.location.href;await dbg.elements.get('modeSwitch').onclick();
+ assert.strictEqual(dbg.location.href,beforeDbg);
  // Debug mode: conflict detection still works
  const dbg2=panel({search:'?profile=one&mode=debug',saved:{values:{km:'2.1',pace:'4:10',deviation:'0',ramp:'0',loop:'true',direction:'0',instance:'',mumu_home:'',sports_version:'1.2.1',preset:''},flags:{random_start:true,orientation:false,automatic:true,fast:true},points:[[30.51,114.4],[30.52,114.41]]}});
  await new Promise(setImmediate);
@@ -195,6 +198,8 @@ async function main(){
  await proto.elements.get('protocolStart').onclick();
  assert(proto.requests.some(r=>r.url.startsWith('/api/protocol/start?')));
  assert(proto.elements.get('protocolStart').disabled,true);
+ assert.strictEqual(proto.elements.get('modeSwitch').disabled,true);
+ assert(proto.elements.get('modeSwitch').textContent.includes('不能回到主界面'));
  const cal=panel({search:'?profile=one&mode=protocol'});await new Promise(setImmediate);
  await vm.runInContext('refreshCalendar()',cal.context);
  const protoDay22=cal.elements.get('calGrid').children.find(c=>c.title&&c.title.startsWith('2026-12-22'));

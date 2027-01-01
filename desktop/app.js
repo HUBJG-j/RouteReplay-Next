@@ -254,11 +254,10 @@ function protocolBusy(){return protocolActionBusy||!!(protocolState&&((protocolS
 function isAnyBusy(){return anyProfileBusy||!!lastState?.busy||actionBusy||latestBusy||batchBusy||protocolBusy();}
 function updateModeSwitch(){
  const btn=$('modeSwitch');if(!btn||!mode)return;
- const order=['protocol','sim','debug'],names={protocol:'协议模式',sim:'模拟器回放',debug:'配置模式'};
- const next=order[(order.indexOf(mode)+1)%order.length],busy=isAnyBusy();
- btn.disabled=busy&&mode!=='debug';
- btn.textContent=busy&&mode!=='debug'?'运行中，禁止切换模式':'切换到'+names[next];
- btn.title=busy&&mode!=='debug'?'请先停止当前任务':'进入'+names[next];
+ const busy=isAnyBusy();
+ btn.disabled=busy;
+ btn.textContent=busy?'回放中，不能回到主界面':'回到主界面';
+ btn.title=busy?'请先停止当前任务再返回主界面':'返回主界面选择模式';
 }
 function applyDebugLock(){
  const locked=mode==='debug'&&isAnyBusy();
@@ -289,10 +288,9 @@ function setBodyMode(){
  $('modeBadge').textContent=mode==='protocol'?'协议模式 · 纯协议直接提交':mode==='sim'?'模拟器回放 · 参数只读':'配置模式 · 仅编辑参数';
 }
 $('modeSwitch').onclick=async()=>{
- if(!mode||(mode!=='debug'&&isAnyBusy()))return;
- const order=['protocol','sim','debug'],next=order[(order.indexOf(mode)+1)%order.length];
+ if(!mode||isAnyBusy())return;
  if(mode==='debug')await saveSettingsNow().catch(()=>{});
- location.href=urlForProfile(profile,next);
+ location.href='/?profile='+encodeURIComponent(profile);
 };
 function paceSeconds(){const m=/^(\d{1,2}):([0-5]\d)$/.exec($('pace').value.trim());if(!m)throw new Error('配速格式例如 6:00');return Number(m[1])*60+Number(m[2]);}
 function recommendation(){try{const seconds=paceSeconds();if(seconds<36||seconds>3600)throw new Error('配速范围 0:36–60:00');const mean=3600/seconds,f=Math.min(.05,Math.max(0,1-mean/100)),format=x=>{const v=Math.round(x);return Math.floor(v/60)+':'+String(v%60).padStart(2,'0');};$('recommend').textContent=`配速区间 ${format(seconds*(1-f))}–${format(seconds*(1+f))} / km（自动生成）`;}catch(e){$('recommend').textContent=e.message;}}
