@@ -2,7 +2,7 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert'),path=require('path');
 const root=path.resolve(__dirname,'..'),html=fs.readFileSync(path.join(root,'desktop/index.html'),'utf8');
 const ids=[...html.matchAll(/id="([^"]+)"/g)].map(m=>m[1]),noop=()=>{},drawing=new Proxy({},{get:(o,k)=>o[k]||noop});
-const names=['default','one','two'];
+const names=['one','two'];
 const liveProcess={id:1,kind:'command',label:'mumu-cli.exe main launch',pid:4321,stage:'checking',started_at:'2026-12-15T16:21:14+08:00',duration:30,status:'running',error:''};
 const liveBatch={available:true,request_id:'e'.repeat(32),profiles:['one','two'],accepted:true,created:1000,rows:[
  {name:'one',dispatch_status:'started',phase:'failed',busy:false,message:'Command timed out',error:'mumu-cli timed out after 30 seconds',instance:'15',job:'a'.repeat(32),steps:{mumu:{status:'running',message:'等待 MuMu 主程序'}},processes:[liveProcess]},
@@ -13,6 +13,8 @@ function panel(opts={}){
  const search=opts.search!==undefined?opts.search:'?profile=one&mode=sim';
  const requests=[],opened=[],listeners={},windowListeners={};
  const fixture={saved:opts.saved||null,revision:0,batchRequests:[],copied:'',protocol:opts.protocol||{profile:'one',logged_in:true,expired:false,username:'U123',display_name:'测试',login:{status:'idle',message:'',challenge:null},job:{id:'',status:'idle',stage:'',message:'尚未开始协议上传',logs:[]},version:'1.2.1',version_profile:{version:'1.2.1',label:'1.2.1 学校新版',sensor_hz:20},summary:{km:2.1,pace:'4:10',points:12,loop:'成环',direction:'按选点顺序',random_start:true,sports_version:'1.2.1'},config_error:'',emulator_busy:false,batch:null}};
+ fixture.protocol.batch_candidates=[{name:'one',eligible:true,logged_in:true,username:'U123',reason:''},{name:'two',eligible:false,logged_in:false,username:'',reason:'该配置尚未登录协议账号，请先在协议模式登录'}];
+ fixture.scores={busy:false,phase:'idle',message:'选择实例后打开体育应用“锻炼记录”；不会开始运动',steps:{}};fixture.scoreStart=null;
  const makeEl=()=>{const el={value:'',checked:false,textContent:'',className:'',options:[],children:[],disabled:false,
   replaceChildren(...items){this.options=items;this.children=items;this.value=items[0]?.value||'';},
   add(option){if(!this.options.length)this.value=option.value;this.options.push(option);},
@@ -42,10 +44,16 @@ function panel(opts={}){
     if(Number(options.headers['If-Match'])!==fixture.revision)return{ok:false,status:409,json:async()=>({error:'其他窗口已保存此配置'})};
     fixture.saved=JSON.parse(options.body);fixture.revision++;data={settings:{draft:fixture.saved,updated:1000,revision:fixture.revision},profiles:names};
    }
+   else if(url.startsWith('/api/gate?'))data={version:'1.3.0',profiles:names,entries:[]};
    else if(url.startsWith('/api/profiles?'))data={profiles:names,entries:[],settings:{draft:fixture.saved,revision:fixture.revision}};
+   else if(url.startsWith('/api/scores/status?'))data=fixture.scores;
+   else if(url.startsWith('/api/scores/start?')){fixture.scoreStart=JSON.parse(options.body);fixture.scores={busy:true,phase:'view_instance',message:'正在加载兼容性补丁…',steps:{view_instance:{status:'running',message:'检查所选实例'}}};data=fixture.scores;}
+   else if(url.startsWith('/api/scores/stop?')){fixture.scores={busy:false,phase:'cancelled',message:'已停止看成绩流程；未开始或修改运动',steps:{}};data=fixture.scores;}
    else if(url.startsWith('/api/calendar?'))data=calendarFixture;
    else if(url.startsWith('/api/protocol/status?'))data=fixture.protocol;
-   else if(url.startsWith('/api/protocol/login/start?')){fixture.protocol.login={status:'running',message:'正在登录…',challenge:{id:1,kind:'captcha',image:'data:image/png;base64,AAAA',message:'请输入图形验证码'}};data=fixture.protocol;}
+   else if(url.startsWith('/api/protocol/login/start?')){fixture.protocol.login={status:'running',message:'正在登录…',method:'password',qr:'',challenge:{id:1,kind:'captcha',image:'data:image/png;base64,AAAA',message:'请输入图形验证码'}};data=fixture.protocol;}
+   else if(url.startsWith('/api/protocol/login/qr-start?')){fixture.protocol.login={status:'running',message:'请使用企业微信扫描二维码登录',challenge:null,method:'qr',qr:'https://pass.hust.edu.cn/cas/qyQrLogin?uuid=u&service=s'};data=fixture.protocol;}
+   else if(url.startsWith('/api/protocol/version?')){const bodyObj=JSON.parse(options.body);fixture.protocol.version=bodyObj.version;fixture.protocol.version_profile={version:bodyObj.version,label:bodyObj.version+' 学校新版',sensor_hz:20};fixture.protocol.summary.sports_version=bodyObj.version;data=fixture.protocol;}
    else if(url.startsWith('/api/protocol/login/answer?')){fixture.protocol.login={status:'success',message:'登录成功，凭证已加密保存',challenge:null};fixture.protocol.logged_in=true;data=fixture.protocol;}
    else if(url.startsWith('/api/protocol/login/cancel?')){fixture.protocol.login={status:'cancelled',message:'登录已取消',challenge:null};data=fixture.protocol;}
    else if(url.startsWith('/api/protocol/logout?')){fixture.protocol.logged_in=false;fixture.protocol.username='';fixture.protocol.login={status:'idle',message:'已退出协议登录',challenge:null};data=fixture.protocol;}
@@ -73,21 +81,30 @@ async function main(){
  assert(/<option value="1\.2\.1" selected>/.test(html));
  assert(/id="km"[^>]*value="2\.1"/.test(html));
  assert(/id="pace"[^>]*value="4:10"/.test(html));
- assert(html.includes('modeGate')&&html.includes('enterProtocol')&&html.includes('enterSim')&&html.includes('enterDebug')&&html.includes('modeSwitch'));
+ assert(html.includes('modeGate')&&html.includes('enterProtocol')&&html.includes('enterSim')&&html.includes('enterDebug')&&html.includes('enterScores')&&html.includes('modeSwitch'));
+ assert(html.includes('id="protocolVersion"')&&html.includes('id="loginTabQr"')&&html.includes('id="loginQrRefresh"'));
  assert(!html.includes('line truncated'));
- // Gate mode: only two mode choices, no API calls
+ // Gate mode: choose existing profile or create a new one; default is gone
  const gate=panel({search:''});await new Promise(setImmediate);
+ await vm.runInContext('loadGate()',gate.context);
  assert(gate.bodyClasses.has('gate'));
- assert.strictEqual(gate.requests.length,0);
- gate.elements.get('enterProtocol').onclick();assert(gate.location.href.includes('/?profile=default&mode=protocol'));
- gate.elements.get('enterSim').onclick();assert(gate.location.href.includes('/?profile=default&mode=sim'));
+ assert(gate.requests.length>=1&&gate.requests.every(r=>r.url.startsWith('/api/gate?')));
+ assert.strictEqual(gate.elements.get('gateProfile').value,'one');
+ gate.elements.get('enterProtocol').onclick();assert(gate.location.href.includes('/?profile=one&mode=protocol'));
+ gate.elements.get('enterSim').onclick();assert(gate.location.href.includes('/?profile=one&mode=sim'));
  gate.elements.get('enterDebug').onclick();assert(gate.location.href.includes('mode=debug'));
+ gate.elements.get('enterScores').onclick();assert(gate.location.href.includes('/?profile=one&mode=scores'));
+ gate.location.href='';gate.elements.get('gateNewProfile').value='default';gate.elements.get('gateCreateProfile').onclick();
+ assert.strictEqual(gate.location.href,'');assert(gate.elements.get('gateError').textContent.includes('default'));
+ gate.elements.get('gateNewProfile').value='account3';gate.elements.get('gateCreateProfile').onclick();
+ assert(gate.location.href.includes('/?profile=account3&mode=debug'));
  // Simulation mode
  const sim=panel({search:'?profile=one&mode=sim'});await new Promise(setImmediate);
  const{context,elements,requests}=sim;
  assert(sim.bodyClasses.has('mode-sim'));
  assert.strictEqual(elements.get('instance').value,'15');
  assert(elements.get('instance').options.some(o=>o.value==='15'&&o.text.includes('15')));
+ assert.strictEqual(elements.get('scoresInstance').value,'15');
  assert.strictEqual(elements.get('sports_version').value,'1.2.1');
  assert(elements.get('simSummary').children.length>=6);
  assert(elements.get('simSummary').children.some(c=>JSON.stringify(c.children||[]).includes('Android实例')));
@@ -116,7 +133,7 @@ async function main(){
  await Promise.all([elements.get('batchStart').onclick(),elements.get('batchStart').onclick()]);
  assert.strictEqual(sim.fixture.batchRequests.length,batchCount+1);
  assert.deepStrictEqual(sim.fixture.batchRequests.at(-1).profiles,['one','two']);
- vm.runInContext("updateProfiles(['default','one','two'],[{name:'one',phase:'idle',instance:'15'},{name:'two',phase:'idle',instance:'16'}])",context);
+ vm.runInContext("updateProfiles(['one','two'],[{name:'one',phase:'idle',instance:'15'},{name:'two',phase:'idle',instance:'16'}])",context);
  assert(vm.runInContext("batchInputs.get('one').checked&&batchInputs.get('two').checked",context));
  optsBatchRejectTest(sim);
  await vm.runInContext('refreshLive()',context);
@@ -160,7 +177,7 @@ async function main(){
  assert(dbg.location.href.includes('profile=two')&&dbg.location.href.includes('mode=debug'));
  vm.runInContext("restore({...config(),sports_version:undefined})",dbg.context);
  assert.strictEqual(dbg.elements.get('sports_version').value,'1.2.1');
- vm.runInContext("updateProfiles(['default','one','two'],[{name:'one',phase:'simulation',busy:true,instance:'15'},{name:'two',phase:'idle',instance:'16'}])",dbg.context);
+ vm.runInContext("updateProfiles(['one','two'],[{name:'one',phase:'simulation',busy:true,instance:'15'},{name:'two',phase:'idle',instance:'16'}])",dbg.context);
  assert.strictEqual(vm.runInContext('debugLocked',dbg.context),true);
  const savedSnapshot=JSON.stringify(dbg.fixture.saved);
  dbg.elements.get('km').value='9';dbg.listeners.input({target:{id:'km'}});await vm.runInContext('saveSettingsNow()',dbg.context);
@@ -184,6 +201,9 @@ async function main(){
  assert.strictEqual(proto.elements.get('protocolStart').disabled,false);
  await proto.elements.get('protocolLogin').onclick();
  assert.strictEqual(proto.elements.get('loginModal').hidden,false);
+ assert.strictEqual(proto.elements.get('loginQrBox').hidden,false);
+ await proto.elements.get('loginTabPassword').onclick();
+ assert.strictEqual(proto.elements.get('loginCredentials').hidden,false);
  proto.elements.get('loginUsername').value='U123';proto.elements.get('loginPassword').value='secret';
  await proto.elements.get('loginModalSubmit').onclick();await new Promise(setImmediate);
  assert(proto.requests.some(r=>r.url.startsWith('/api/protocol/login/start?')));
@@ -192,6 +212,8 @@ async function main(){
  await proto.elements.get('loginModalSubmit').onclick();await new Promise(setImmediate);
  assert(proto.requests.some(r=>r.url.startsWith('/api/protocol/login/answer?')));
  assert.strictEqual(proto.elements.get('loginModal').hidden,true);
+ vm.runInContext("protocolState.login={status:'cancelled',message:'登录已取消',challenge:null};renderProtocol()",proto.context);
+ assert(proto.elements.get('protocolLoginStatus').textContent.includes('已登录'));
  await proto.elements.get('protocolPreview').onclick();
  assert(proto.elements.get('protocolResult').textContent.includes('预览生成成功'));
  assert(proto.requests.some(r=>r.url.startsWith('/api/protocol/preview?')));
@@ -206,7 +228,50 @@ async function main(){
  protoDay22.onclick();assert(JSON.stringify(cal.elements.get('calDetail')).includes('协议 · 待审'));
  const proto2=panel({search:'?profile=one&mode=protocol',protocol:{profile:'one',logged_in:false,expired:false,username:'',display_name:'',login:{status:'idle',message:'',challenge:null},job:{id:'',status:'idle',stage:'',message:'尚未开始协议上传',logs:[]},version:'1.2.1',version_profile:{label:'1.2.1 学校新版',sensor_hz:20},summary:{km:2.1,pace:'4:10',points:12,loop:'成环',direction:'按选点顺序',random_start:true,sports_version:'1.2.1'},config_error:'目标里程不足',emulator_busy:false,batch:null}});await new Promise(setImmediate);
  assert.strictEqual(proto2.elements.get('protocolStart').disabled,true);assert(proto2.elements.get('protocolConfigWarning').textContent.includes('目标里程'));
- console.log('Panel passed: mode gate, three-mode separation, direct profile open, last-used instance display, defaults, completion calendar, protocol login/preview/upload flow, live monitor refresh/preserve, process/diagnostic copy, mode-switch guard and debug lock.');
+ // Protocol version selector, QR login, batch eligibility and scores mode
+ const protoVer=panel({search:'?profile=one&mode=protocol'});await new Promise(setImmediate);
+ protoVer.elements.get('protocolVersion').value='1.1.0';await protoVer.elements.get('protocolVersion').onchange();await new Promise(setImmediate);
+ assert(protoVer.requests.some(r=>r.url.startsWith('/api/protocol/version?')));
+ assert.strictEqual(protoVer.elements.get('protocolVersion').value,'1.1.0');
+ assert.strictEqual(protoVer.elements.get('sports_version').value,'1.1.0');
+ const qrPanel=panel({search:'?profile=one&mode=protocol'});await new Promise(setImmediate);
+ await qrPanel.elements.get('protocolLogin').onclick();
+ await qrPanel.elements.get('loginQrRefresh').onclick();await new Promise(setImmediate);
+ await vm.runInContext('refreshProtocol()',qrPanel.context);
+ assert(qrPanel.requests.some(r=>r.url.startsWith('/api/protocol/login/qr-start?')));
+ assert.strictEqual(qrPanel.fixture.protocol.login.method,'qr');
+ assert.strictEqual(qrPanel.elements.get('loginTabPassword').disabled,true);
+ assert.strictEqual(qrPanel.elements.get('loginQrRefresh').disabled,true);
+ assert(qrPanel.elements.get('loginQr').textContent.includes('二维码组件未加载'));
+ await qrPanel.elements.get('loginModalCancel').onclick();
+ assert.strictEqual(qrPanel.elements.get('loginModal').hidden,true);
+ const batchPanel=panel({search:'?profile=one&mode=protocol'});await new Promise(setImmediate);
+ await vm.runInContext('renderProtocolBatchChoices(listedProfileNames,profileEntries)',batchPanel.context);
+ assert.strictEqual(batchPanel.elements.get('protocolBatchChoices').children.length,2);
+ assert.strictEqual(vm.runInContext("protocolBatchInputs.get('two').disabled",batchPanel.context),true);
+ await batchPanel.elements.get('protocolBatchSelectAll').onclick();
+ assert(vm.runInContext("protocolBatchSelected.has('one')&&!protocolBatchSelected.has('two')",batchPanel.context));
+ await batchPanel.elements.get('protocolBatchStart').onclick();await new Promise(setImmediate);
+ assert(batchPanel.requests.some(r=>r.url.startsWith('/api/protocol/batch-start?')));
+ assert.deepStrictEqual(JSON.parse(batchPanel.requests.find(r=>r.url.startsWith('/api/protocol/batch-start?')).options.body),{profiles:['one']});
+ const score=panel({search:'?profile=one&mode=scores'});await new Promise(setImmediate);
+ await vm.runInContext('refreshScores()',score.context);
+ assert(score.bodyClasses.has('mode-scores'));
+ assert.strictEqual(score.elements.get('scoresInstance').value,'15');
+ assert.strictEqual(score.elements.get('scoresVersion').value,'1.2.1');
+ assert.strictEqual(score.elements.get('scoresStart').disabled,false);
+ await score.elements.get('scoresStart').onclick();await new Promise(setImmediate);
+ await vm.runInContext('refreshScores()',score.context);
+ assert(score.requests.some(r=>r.url.startsWith('/api/scores/start?')));
+ assert.deepStrictEqual(score.fixture.scoreStart,{instance:'15',sports_version:'1.2.1'});
+ assert.strictEqual(score.elements.get('scoresStop').disabled,false);
+ assert.strictEqual(score.elements.get('modeSwitch').disabled,true);
+ assert(score.elements.get('modeSwitch').textContent.includes('不能回到主界面'));
+ await score.elements.get('scoresStop').onclick();await new Promise(setImmediate);
+ await vm.runInContext('refreshScores()',score.context);
+ assert(score.requests.some(r=>r.url.startsWith('/api/scores/stop?')));
+ assert.strictEqual(score.elements.get('modeSwitch').disabled,false);
+ console.log('Panel passed: gate/explicit profile, four-mode separation, scores flow, protocol version/QR/batch eligibility, defaults, calendar, live monitor, copy, mode-switch guard and debug lock.');
 }
 function optsBatchRejectTest(sim){
  sim.fixture.batchMode='reject';

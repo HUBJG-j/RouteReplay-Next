@@ -279,7 +279,7 @@ class Cancelled(Exception):
 
 
 class Workflow:
-    def __init__(self, root, data_dir):
+    def __init__(self, root, data_dir, state_file='workflow.json', validate_saved=True):
         self.root, self.data_dir = Path(root), Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
@@ -298,14 +298,15 @@ class Workflow:
         self.relay_port = 17331
         self.helper_port = 27052
         self.state = {'job': '', 'phase': 'idle', 'message': '设置参数后点击一键开始', 'steps': {}, 'config': None}
-        saved = self.data_dir/'workflow.json'
+        self.state_file = state_file
+        saved = self.data_dir/state_file
         if saved.exists():
             try:
                 previous = json.loads(saved.read_text('utf-8'))
                 idle_record = (previous.get('job') == '' and previous.get('phase') == 'idle'
                                and previous.get('config') is None)
                 if idle_record or re.fullmatch(r'[a-f0-9]{32}', previous.get('job', '')):
-                    if previous.get('config'):
+                    if validate_saved and previous.get('config'):
                         previous['config']=validated(previous['config'], allow_disabled=True)
                     self.state = previous
                     if previous['phase'] not in ('idle', 'complete', 'cancelled', 'failed'):
@@ -322,7 +323,7 @@ class Workflow:
 
     def save(self):
         with self.lock:
-            atomic_json(self.data_dir/'workflow.json', self.state)
+            atomic_json(self.data_dir/self.state_file, self.state)
 
     def stage(self):
         return self.state.get('phase', '')
@@ -1109,3 +1110,294 @@ class Workflow:
             except Exception as exc:
                 self.state.update(phase='failed', message=str(exc), error=str(exc))
             self.save()
+
+
+class ScoresWorkflow(Workflow):
+    """Open the sports app's exercise-record page without starting a workout."""
+
+    STEPS = ('view_instance', 'view_compat', 'view_app', 'view_records')
+
+    def __init__(self, root, data_dir):
+        super().__init__(root, data_dir, state_file='scores.json', validate_saved=False)
+        if self.state.get('phase') == 'idle':
+            self.state['message'] = '选择实例后打开体育应用“锻炼记录”；不会开始运动'
+
+    @staticmethod
+    def _visible(xml):
+        mumu = str(Path(__file__).resolve().parents[1] / 'mumu')
+        if mumu not in sys.path:
+            sys.path.insert(0, mumu)
+        from automation import nodes
+        root, _parents = nodes(xml)
+        ids, texts = set(), set()
+        for node in root.iter('node'):
+            if node.get('package') != SPORTS or node.get('visible-to-user') == 'false':
+                continue
+            resource = node.get('resource-id') or ''
+            if resource.startswith(SPORTS + ':id/'):
+                ids.add(resource.split('/', 1)[1])
+            value = (node.get('text') or '').strip()
+            if value:
+                texts.add(value)
+        return ids, texts
+
+    @staticmethod
+    def page_kind(xml):
+        ids, texts = ScoresWorkflow._visible(xml)
+        if ids & {'tv_term', 'tv_adjudge_status', 'tv_alarm'}:
+            return 'records'
+        if ids & {'btn_start', 'tv_sport_total_tips'}:
+            return 'exercise'
+        if 'tv_home_model_title' in ids and '开始锻炼' in texts:
+            return 'home'
+        if ids & {'btn_finish', 'count_down_layout', 'tv_count_down'}:
+            return 'workout'
+        if any('登录' in text or '统一身份认证' in text for text in texts):
+            return 'login'
+        if '主页' in texts:
+            return 'tab'
+        return 'unknown'
+
+    def start_view(self, instance, sports_version, mumu_home=''):
+        index = str(instance).strip()
+        if not re.fullmatch(r'\d+', index) or not 0 <= int(index) <= 10000:
+            raise ValueError('请选择有效的 MuMu 实例')
+        if sports_version not in SPORT_BUILDS:
+            raise ValueError('不支持的体育应用版本')
+        with self.lock:
+            if self.busy:
+                raise ValueError('看成绩流程正在运行')
+            self.cancel.clear()
+            self.busy = True
+            self.state = {'job': secrets.token_hex(16), 'phase': 'view_pending',
+                          'message': '正在准备看成绩流程…', 'steps': {},
+                          'config': {'instance': index, 'sports_version': sports_version,
+                                     'mumu_home': str(mumu_home or '')}}
+            self.save()
+            self.thread = threading.Thread(target=self.execute_view,
+                                           name='route-scores-' + self.profile, daemon=True)
+            self.thread.start()
+        return self.snapshot()
+
+    @staticmethod
+    def _clickable(xml, texts=(), ids=()):
+        mumu = str(Path(__file__).resolve().parents[1] / 'mumu')
+        if mumu not in sys.path:
+            sys.path.insert(0, mumu)
+        from automation import find_control, FlowError
+        try:
+            return find_control(xml, texts=texts, ids=ids)
+        except FlowError:
+            # Prefer the first matching visible control instead of leaving the
+            # otherwise-safe records navigation stuck on duplicate labels.
+            from automation import nodes
+            root, parents = nodes(xml)
+            for node in root.iter('node'):
+                if node.get('package') != SPORTS or node.get('enabled') != 'true' or node.get('visible-to-user') == 'false':
+                    continue
+                resource = node.get('resource-id') or ''
+                value = (node.get('text') or '').strip()
+                matched = (value in texts or (node.get('content-desc') or '').strip() in texts) if texts else resource in ids
+                if not matched:
+                    continue
+                control = node
+                while control is not None and control.get('clickable') != 'true':
+                    control = parents.get(control)
+                if control is None or control.get('package') != SPORTS or control.get('enabled') != 'true':
+                    continue
+                bounds = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', control.get('bounds', ''))
+                if not bounds:
+                    continue
+                left, top, right, bottom = map(int, bounds.groups())
+                if right > left and bottom > top:
+                    return ((left + right) // 2, (top + bottom) // 2)
+            return None
+
+    def open_records(self, ui):
+        """Navigate home -> exercise page -> records without touching start buttons."""
+        deadline = time.monotonic() + 300
+        next_action = 0.0
+        unknown_since = None
+        backs = 0
+        relaunched = False
+        while time.monotonic() < deadline:
+            self.check()
+            try:
+                xml = ui.snapshot()
+            except Exception:
+                self.wait(1)
+                continue
+            kind = self.page_kind(xml)
+            if kind == 'workout':
+                raise RuntimeError('检测到体育应用中有进行中的运动，不能进入“锻炼记录”；请先手动处理该运动')
+            if kind == 'records':
+                self.step('view_app', 'done', '体育应用已打开')
+                self.step('view_records', 'done', '已打开体育应用“锻炼记录”页面，未开始运动')
+                return
+            if kind == 'login':
+                self.step('view_app', 'running', '如出现登录页，请在模拟器中手动登录体育应用；程序不会输入账号密码')
+                self.wait(2)
+                continue
+            if time.monotonic() < next_action:
+                self.wait(1)
+                continue
+            if kind == 'exercise':
+                position = self._clickable(xml, texts=('锻炼记录',))
+                if position:
+                    self.step('view_records', 'running', '正在进入“锻炼记录”页面…')
+                    ui.tap(position)
+                    next_action = time.monotonic() + 3
+                    continue
+            elif kind == 'home':
+                position = self._clickable(xml, texts=('开始锻炼',))
+                if position:
+                    self.step('view_records', 'running', '正在打开“课外锻炼”…')
+                    ui.tap(position)
+                    next_action = time.monotonic() + 3
+                    continue
+            elif kind == 'tab':
+                position = self._clickable(xml, texts=('主页',))
+                if position:
+                    ui.tap(position)
+                    next_action = time.monotonic() + 3
+                    continue
+            # Give the app time to settle before using Back; never guess a tap on
+            # a page that may contain the start-workout button.
+            if unknown_since is None:
+                unknown_since = time.monotonic()
+            if time.monotonic() - unknown_since < 8:
+                self.wait(1)
+                continue
+            if backs < 4:
+                ui.back()
+                backs += 1
+                unknown_since = None
+                self.wait(2)
+                continue
+            if not relaunched:
+                ui.launch()
+                relaunched = True
+                backs = 0
+                unknown_since = None
+                self.wait(4)
+                continue
+            raise RuntimeError('未能进入体育应用“锻炼记录”页面；未开始运动，请检查应用当前页面后重试')
+        raise RuntimeError('等待进入体育应用“锻炼记录”页面超时；未开始运动')
+
+    def execute_view(self):
+        try:
+            require_desktop_context()
+            config = self.state['config']
+            version = config['sports_version']
+            self.check()
+            self.step('view_instance', 'running', '正在检查所选 Android 实例…')
+            if not self.discover(config.get('mumu_home', '')):
+                raise RuntimeError('未检测到 MuMu 安装，请先安装 MuMu 后重试')
+            self.ensure_manager()
+            engines = self.cli('main', 'engine', 'state').get('return', {})
+            if not engines.get('12', {}).get('installed'):
+                raise RuntimeError('未检测到 Android 12 引擎；请先在模拟器模式准备实例')
+            with _CREATE_LOCK:
+                devices = self.devices()
+            self.index = str(int(config['instance']))
+            device = next((item for item in devices if str(item.get('index')) == self.index), None)
+            if device is None:
+                raise RuntimeError('所选 Android实例 '+self.index+' 不存在，请重新检测后再试')
+            if str(device.get('android_version', '')).split('.')[0] != '12':
+                raise RuntimeError('看成绩模式仅支持 Android 12 实例')
+            self.reserve_instance()
+            self.state.update(resolved_instance=self.index, resolved_home=self.home,
+                              resolved_created=device.get('created_timestamp'))
+            self.save()
+            if not device.get('is_process_started') or not device.get('is_android_started'):
+                self.cli('control', '--vmindex', self.index, 'launch')
+            deadline = time.monotonic() + 240
+            while True:
+                self.check()
+                device = self.cli('info', '--vmindex', self.index)
+                if device.get('is_android_started') and device.get('adb_host_ip') == '127.0.0.1':
+                    break
+                if time.monotonic() > deadline:
+                    raise RuntimeError('Android 实例启动超时')
+                self.wait(1)
+            self.serial = '127.0.0.1:' + str(device['adb_port'])
+            run([Path(self.home) / 'nx_main/adb.exe', 'connect', self.serial], tracker=self.tracker, stage=self.stage())
+            self.adb('wait-for-device', timeout=120)
+            self.wait_user_unlocked(step_name='view_instance')
+            self.step('view_instance', 'done', 'Android实例 ' + self.index + ' 已就绪')
+
+            build = SPORT_BUILDS[version]
+            self.step('view_compat', 'running', '正在核对体育应用版本…')
+            exists = self.package(SPORTS)
+            details = self.adb('shell', 'dumpsys', 'package', SPORTS).stdout if exists else ''
+            current = sports_installation_matches(details, version, exists)
+            if not current:
+                if exists:
+                    running = self.adb('shell', 'pidof', SPORTS, check=False).stdout.strip()
+                    if running:
+                        raise RuntimeError('体育应用版本与所选版本不一致；请先关闭模拟器中的体育应用后重试')
+                apk = self.root / 'apps' / build['file']
+                if not apk.exists():
+                    raise RuntimeError('安装包缺失，请完整解压 ZIP：' + apk.name)
+                self.step('view_compat', 'running', '正在安装/更新体育应用 ' + version + '，保留数据…')
+                self.ps('install', '-MuMuHome', self.home, '-Serial', self.serial, '-Instance', self.index,
+                        '-Apk', str(apk), '-Package', SPORTS, '-Hash', build['hash'],
+                        '-Abi', build['abi'], timeout=600)
+            if version == '1.2.1':
+                sys.path.insert(0, str(self.root / 'mumu'))
+                from startup_compat12 import prepare_startup
+                prepare_startup(self.index, self.state['resolved_created'],
+                                lambda: self.cli('info', '--vmindex', self.index), self.adb, self.check,
+                                lambda text: self.step('view_compat', 'running', text))
+                self.wait_user_unlocked(step_name='view_compat')
+                self.step('view_compat', 'done', 'Android 12 兼容性补丁已加载')
+            else:
+                self.step('view_compat', 'skipped', '体育应用 1.1.0 无需 Android 12 兼容性补丁')
+
+            self.step('view_app', 'running', '正在打开体育应用…')
+            from automation import AdbUI
+            from startup import wait_readable_startup
+            def invoke(*args, timeout=10):
+                result = run(args, timeout, check=False, tracker=self.tracker, stage=self.stage())
+                if result.returncode:
+                    raise subprocess.CalledProcessError(result.returncode, args, output=result.stdout, stderr=result.stderr)
+                return result.stdout.strip()
+            ui = AdbUI(Path(self.home) / 'nx_main/adb.exe', self.serial, invoke)
+            try:
+                ui.launch()
+                wait_readable_startup(ui, self.check,
+                                      lambda text: self.step('view_app', 'running', text), sleep=self.wait)
+                self.open_records(ui)
+            finally:
+                ui.close()
+            with self.lock:
+                self.state.update(phase='complete', message='已打开体育应用“锻炼记录”页面，未开始运动')
+                self.save()
+        except Cancelled:
+            with self.lock:
+                self.state.update(phase='cancelled', message='已停止看成绩流程；未开始或修改运动')
+                self.save()
+        except Exception as exc:
+            errors = str(exc)
+            with self.lock:
+                self.state.update(phase='failed', message=errors, error=errors)
+                self.save()
+            try:
+                self.tracker.event('error', message=errors[:1000])
+            except Exception:
+                pass
+        finally:
+            self.release_instance()
+            with self.lock:
+                self.busy = False
+                self.save()
+
+    def stop_view(self):
+        with self.lock:
+            if self.busy:
+                self.cancel.set()
+                self.state['message'] = '正在停止看成绩流程…'
+            elif self.state.get('phase') == 'paused':
+                self.state.update(phase='cancelled', message='已停止看成绩流程；未开始或修改运动')
+            self.save()
+        return self.snapshot()

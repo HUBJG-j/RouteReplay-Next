@@ -2,16 +2,22 @@
 const $=id=>document.getElementById(id);
 let token=location.hash.slice(1)||sessionStorage.getItem('routeToken')||'';sessionStorage.setItem('routeToken',token);
 const params=new URLSearchParams(location.search);
-const profile=params.get('profile')||'default';
+function validProfileName(name){return /^[A-Za-z0-9_-]{1,32}$/.test(name)&&name.toLowerCase()!=='default';}
+const profileParam=params.get('profile')||'';
+const profile=profileParam&&profileParam.toLowerCase()!=='default'?profileParam:'';
 const requestedMode=params.get('mode');
-const mode=(requestedMode==='sim'||requestedMode==='debug'||requestedMode==='protocol')?requestedMode:null;
+const mode=(profile&&['sim','debug','protocol','scores'].includes(requestedMode))?requestedMode:null;
 history.replaceState(null,'',location.pathname+location.search);
-$('profileName').textContent=profile;
+$('profileName').textContent=profile||'未选择';
 function urlForProfile(name,modeName){return '/?profile='+encodeURIComponent(name)+'&mode='+modeName;}
-$('enterProtocol').onclick=()=>{location.href=urlForProfile(profile,'protocol');};
-$('enterSim').onclick=()=>{location.href=urlForProfile(profile,'sim');};
-$('enterDebug').onclick=()=>{location.href=urlForProfile(profile,'debug');};
-$('openProfile').onclick=()=>{const name=$('profile').value.trim();if(!/^[A-Za-z0-9_-]{1,32}$/.test(name)){error(new Error('配置编号仅允许 1–32 位字母、数字、_ 或 -'));return;}location.href=urlForProfile(name,mode||'debug');};
+function enterGateMode(modeName){const name=$('gateProfile').value;if(!name){$('gateError').textContent='请先选择已有实例，或新建实例后再进入模式';return;}$('gateError').textContent='';location.href=urlForProfile(name,modeName);}
+$('enterProtocol').onclick=()=>enterGateMode('protocol');
+$('enterSim').onclick=()=>enterGateMode('sim');
+$('enterDebug').onclick=()=>enterGateMode('debug');
+$('enterScores').onclick=()=>enterGateMode('scores');
+$('gateProfile').onchange=()=>{$('gateError').textContent='';};
+$('gateCreateProfile').onclick=()=>{const name=$('gateNewProfile').value.trim();if(!validProfileName(name)){$('gateError').textContent='配置编号仅允许 1–32 位字母、数字、_ 或 -，且不能使用 default';return;}$('gateError').textContent='';location.href=urlForProfile(name,'debug');};
+$('openProfile').onclick=()=>{const name=$('profile').value.trim();if(!validProfileName(name)){error(new Error('配置编号仅允许 1–32 位字母、数字、_ 或 -，且不能使用 default'));return;}location.href=urlForProfile(name,mode||'debug');};
 let route=[],presets=[],center=[30.5122,114.4138],zoom=17,lastState=null;
 let latestBusy=false,actionBusy=false,settingsRevision=0,settingsConflict=false;
 let initialized=false,dirtyVersion=0,savedVersion=0,saveTimer=null,saveQueue=Promise.resolve(),listedProfiles='';
@@ -19,22 +25,26 @@ let batchBusy=false,batchPending=null,batchLiveId=null;
 let profileEntries=[],anyProfileBusy=false,lastBound='',debugLocked=false,poll=null;
 let calendarData=null,calendarMonth='',calendarSignature='',calendarSelected='';
 let protocolState=null,protocolActionBusy=false,protocolLoginModalOpen=false,protocolFeedback='';
-const protocolBatchSelected=new Set(),protocolBatchInputs=new Map();
+const protocolBatchSelected=new Set(),protocolBatchInputs=new Map(),protocolBatchEligibility=new Map();
+let protocolBatchCandidateSignature='',listedProfileNames=[];
+let loginModalMode='qr',loginQrPayload='';
+let scoresState=null,scoreActionBusy=false;
 const batchSelected=new Set(),batchInputs=new Map();
 const valueFields=['km','pace','deviation','ramp','loop','direction','instance','mumu_home','sports_version','preset'];
 const flagFields=['random_start','orientation','automatic','fast'];
 const phaseNames={idle:'未开始',paused:'待继续',checking:'检测中',mumu:'检查安装',instance:'检查实例',apk:'检查应用',login:'等待登录',bridges:'连接中',simulation:'回放中',end:'结束确认',complete:'已完成',failed:'失败',cancelled:'已停止'};
 function updateProfiles(names,entries=[]){
- names=names||[profile];const signature=JSON.stringify([names,entries]);if(signature===listedProfiles)return;listedProfiles=signature;
+ names=names||(profile?[profile]:[]);const signature=JSON.stringify([names,entries]);if(signature===listedProfiles)return;listedProfiles=signature;
  const selected=$('savedProfiles').value;$('savedProfiles').replaceChildren();$('profileStates').replaceChildren();
  for(const name of names){
-  const entry=entries.find(e=>e.name===name),label=name==='default'?'默认配置（default）':name;
+  const entry=entries.find(e=>e.name===name),label=name;
   $('savedProfiles').add(new Option(label+(entry?' · '+(phaseNames[entry.phase]||entry.phase):''),name));
   if(entry){const row=document.createElement('li');row.textContent=label+' · '+(entry.instance?'实例 '+entry.instance:'尚未绑定实例')+' · '+(phaseNames[entry.phase]||entry.phase)+(entry.busy?'（运行中）':'');$('profileStates').append(row);}
  }
- $('savedProfiles').value=names.includes(selected)?selected:(names.includes(profile)?profile:names[0]);
+ listedProfileNames=names.slice();
+ $('savedProfiles').value=names.includes(selected)?selected:(names.includes(profile)?profile:names[0]||'');
  renderBatchChoices(names,entries);renderProtocolBatchChoices(names,entries);
- profileEntries=entries;anyProfileBusy=entries.some(e=>e.busy);updateModeSwitch();applyDebugLock();
+ profileEntries=entries;anyProfileBusy=entries.some(e=>e.busy||e.view_busy);updateModeSwitch();applyDebugLock();
 }
 function updateBatchControls(){
  $('batchStart').disabled=batchBusy||actionBusy||latestBusy||(!batchPending&&!batchSelected.size);
@@ -251,12 +261,13 @@ async function api(path,data,extraHeaders={}){
 }
 function error(e){$('error').textContent=e.message||String(e);}
 function protocolBusy(){return protocolActionBusy||!!(protocolState&&((protocolState.job||{}).status==='running'||(protocolState.batch||{}).running||(protocolState.login||{}).status==='running'));}
-function isAnyBusy(){return anyProfileBusy||!!lastState?.busy||actionBusy||latestBusy||batchBusy||protocolBusy();}
+function scoresBusy(){return scoreActionBusy||!!(scoresState&&scoresState.busy);}
+function isAnyBusy(){return anyProfileBusy||!!lastState?.busy||actionBusy||latestBusy||batchBusy||protocolBusy()||scoresBusy();}
 function updateModeSwitch(){
  const btn=$('modeSwitch');if(!btn||!mode)return;
  const busy=isAnyBusy();
  btn.disabled=busy;
- btn.textContent=busy?'回放中，不能回到主界面':'回到主界面';
+ btn.textContent=busy?(scoresBusy()?'看成绩中，不能回到主界面':'回放中，不能回到主界面'):'回到主界面';
  btn.title=busy?'请先停止当前任务再返回主界面':'返回主界面选择模式';
 }
 function applyDebugLock(){
@@ -283,9 +294,9 @@ function renderSimSummary(){
  el.replaceChildren(...items.map(([k,v])=>{const d=document.createElement('div');d.className='summary-item';const label=document.createElement('span');label.textContent=k;const strong=document.createElement('strong');strong.textContent=v;d.append(label,strong);return d;}));
 }
 function setBodyMode(){
- if(!mode){document.body.classList.add('gate');document.body.classList.remove('mode-sim','mode-debug','mode-protocol');return;}
- document.body.classList.remove('gate');document.body.classList.toggle('mode-protocol',mode==='protocol');document.body.classList.toggle('mode-sim',mode==='sim');document.body.classList.toggle('mode-debug',mode==='debug');
- $('modeBadge').textContent=mode==='protocol'?'协议模式 · 纯协议直接提交':mode==='sim'?'模拟器回放 · 参数只读':'配置模式 · 仅编辑参数';
+ if(!mode){document.body.classList.add('gate');document.body.classList.remove('mode-sim','mode-debug','mode-protocol','mode-scores');return;}
+ document.body.classList.remove('gate');document.body.classList.toggle('mode-protocol',mode==='protocol');document.body.classList.toggle('mode-sim',mode==='sim');document.body.classList.toggle('mode-debug',mode==='debug');document.body.classList.toggle('mode-scores',mode==='scores');
+ $('modeBadge').textContent=mode==='protocol'?'协议模式 · 纯协议直接提交':mode==='sim'?'模拟器回放 · 参数只读':mode==='scores'?'看成绩模式 · 只加载兼容补丁':'配置模式 · 仅编辑参数';
 }
 $('modeSwitch').onclick=async()=>{
  if(!mode||isAnyBusy())return;
@@ -384,19 +395,25 @@ $('calToday').onclick=()=>{if(!calendarData)return;calendarMonth=(calendarData.t
 function protocolBusyForUi(){return protocolActionBusy||!!(protocolState&&((protocolState.job||{}).status==='running'||(protocolState.batch||{}).running||(protocolState.login||{}).status==='running'));}
 function updateProtocolBatchControls(){
  const btn=$('protocolBatchStart');if(!btn)return;
- btn.disabled=protocolActionBusy||protocolLoginModalOpen||!protocolBatchSelected.size||!!(protocolState?.batch?.running);
- for(const id of ['protocolBatchSelectAll','protocolBatchClear']){const el=$(id);if(el)el.disabled=protocolActionBusy||protocolLoginModalOpen;}
- for(const input of protocolBatchInputs.values())input.disabled=protocolActionBusy||protocolLoginModalOpen;
+ const allEligible=protocolBatchSelected.size>0&&[...protocolBatchSelected].every(name=>protocolBatchEligibility.get(name)===true);
+ btn.disabled=protocolActionBusy||protocolLoginModalOpen||!allEligible||!!(protocolState?.batch?.running);
+ let anyEligible=false;for(const eligible of protocolBatchEligibility.values())if(eligible){anyEligible=true;break;}
+ for(const id of ['protocolBatchSelectAll','protocolBatchClear']){const el=$(id);if(el)el.disabled=protocolActionBusy||protocolLoginModalOpen||(id==='protocolBatchSelectAll'?!anyEligible:!protocolBatchSelected.size);}
+ for(const [name,input] of protocolBatchInputs)input.disabled=protocolActionBusy||protocolLoginModalOpen||protocolBatchEligibility.get(name)!==true;
 }
 function renderProtocolBatchChoices(names,entries){
  const box=$('protocolBatchChoices');if(!box)return;
- box.replaceChildren();protocolBatchInputs.clear();
+ box.replaceChildren();protocolBatchInputs.clear();protocolBatchEligibility.clear();
  for(const name of [...protocolBatchSelected])if(!names.includes(name))protocolBatchSelected.delete(name);
+ const candidates=new Map((protocolState?.batch_candidates||[]).map(row=>[row.name,row]));
  for(const name of names){
-  const entry=(entries||[]).find(e=>e.name===name),row=document.createElement('label'),input=document.createElement('input');
+  const entry=(entries||[]).find(e=>e.name===name),candidate=candidates.get(name),eligible=!!(candidate&&candidate.eligible);
+  protocolBatchEligibility.set(name,eligible);if(!eligible)protocolBatchSelected.delete(name);
+  const row=document.createElement('label'),input=document.createElement('input');
+  const stateText=!candidate?'正在读取登录状态':eligible?('已登录且有效'+(candidate.username?' · '+candidate.username:'')):('不可用：'+(candidate.reason||'未登录或登录已过期'));
   input.type='checkbox';input.checked=protocolBatchSelected.has(name);input.setAttribute?.('aria-label','协议批量 '+name);
-  input.onchange=()=>{if(input.checked)protocolBatchSelected.add(name);else protocolBatchSelected.delete(name);updateProtocolBatchControls();};
-  row.append(input,document.createTextNode(name+(entry?.instance?' · 实例 '+entry.instance:'')));
+  input.onchange=()=>{if(input.checked&&protocolBatchEligibility.get(name)===true)protocolBatchSelected.add(name);else protocolBatchSelected.delete(name);updateProtocolBatchControls();};
+  row.title=stateText;row.append(input,document.createTextNode(name+(entry?.instance?' · 实例 '+entry.instance:'')+' · '+stateText));
   box.append(row);protocolBatchInputs.set(name,input);
  }
  updateProtocolBatchControls();
@@ -411,30 +428,52 @@ function renderProtocolSummary(){
 function renderLoginModal(){
  const modal=$('loginModal');if(!modal||modal.hidden)return;
  const login=protocolState?.login||{},challenge=login.challenge;
+ if(challenge)loginModalMode='password';
+ const qrMode=loginModalMode==='qr'&&!challenge,running=login.status==='running';
+ $('loginTabs').hidden=!!challenge;
+ $('loginTabQr').className='login-tab'+(qrMode?' active':'');$('loginTabPassword').className='login-tab'+(!qrMode?' active':'');
+ $('loginTabQr').disabled=protocolActionBusy||(running&&login.method!=='qr')||!!challenge;
+ $('loginTabPassword').disabled=protocolActionBusy||(running&&login.method==='qr')||!!challenge;
  const cred=$('loginCredentials'),chal=$('loginChallenge');
  if(challenge){
-  cred.hidden=true;chal.hidden=false;
+  cred.hidden=true;chal.hidden=false;$('loginQrBox').hidden=true;$('loginQrRefresh').hidden=true;$('loginModalSubmit').hidden=false;
   $('loginChallengeMessage').textContent=challenge.message||(challenge.kind==='captcha'?'请输入图形验证码':'请输入动态验证码');
   if(challenge.kind==='captcha'){$('loginCaptcha').src=challenge.image||'';$('loginCaptcha').hidden=false;}else $('loginCaptcha').hidden=true;
-  $('loginModalSubmit').textContent='提交验证码';
-  $('loginModalSubmit').disabled=protocolActionBusy;
-  $('loginModalMessage').textContent='';
- }else{
-  chal.hidden=true;cred.hidden=false;$('loginCaptcha').hidden=true;
-  $('loginModalSubmit').textContent='开始登录';
-  $('loginModalSubmit').disabled=protocolActionBusy||login.status==='running';
-  $('loginModalMessage').textContent=login.status==='failed'?('登录失败：'+(login.message||'')):login.status==='running'?(login.message||'正在登录…'):'';
+  $('loginModalSubmit').textContent='提交验证码';$('loginModalSubmit').disabled=protocolActionBusy;$('loginModalMessage').textContent='';
+  return;
  }
+ chal.hidden=true;$('loginCaptcha').hidden=true;
+ if(qrMode){
+  const qrRunning=running&&login.method==='qr',payload=qrRunning?(login.qr||''):'';
+  cred.hidden=true;$('loginQrBox').hidden=false;$('loginModalSubmit').hidden=true;$('loginQrRefresh').hidden=false;
+  $('loginQrRefresh').disabled=protocolActionBusy||qrRunning;$('loginQrRefresh').textContent=qrRunning?'二维码已生成':(login.status==='failed'?'重新获取二维码':'获取二维码');
+  if(payload&&payload!==loginQrPayload){
+   loginQrPayload=payload;const holder=$('loginQr');holder.replaceChildren();
+   if(typeof QRCode==='function')new QRCode(holder,{text:payload,width:194,height:194,correctLevel:QRCode.CorrectLevel.L});
+   else holder.textContent='二维码组件未加载，请刷新页面后重试';
+  }else if(!payload){
+   if(loginQrPayload!==''){loginQrPayload='';$('loginQr').replaceChildren();}
+   $('loginQr').textContent=qrRunning?'正在生成二维码…':'点击“获取二维码”后使用企业微信扫描登录';
+  }
+  $('loginQrTip').textContent=qrRunning?'请使用企业微信扫描二维码登录':'企业微信扫码登录（学校统一身份认证）';
+  $('loginModalMessage').textContent=login.status==='failed'?('登录失败：'+(login.message||'')):qrRunning?(payload?'二维码有效，请用企业微信扫描并确认登录':'正在生成二维码…'):'';
+  return;
+ }
+ cred.hidden=false;$('loginQrBox').hidden=true;$('loginQrRefresh').hidden=true;$('loginModalSubmit').hidden=false;
+ $('loginModalSubmit').textContent='开始登录';$('loginModalSubmit').disabled=protocolActionBusy||running;
+ $('loginModalMessage').textContent=login.status==='failed'?('登录失败：'+(login.message||'')):running?(login.message||'正在登录…'):'';
 }
 function openLoginModal(){
  const modal=$('loginModal');if(!modal)return;
  protocolLoginModalOpen=true;modal.hidden=false;
+ loginModalMode=protocolState?.login?.challenge?'password':'qr';loginQrPayload='';$('loginQr').replaceChildren();
  $('loginUsername').value=protocolState?.username||$('loginUsername').value||'';$('loginPassword').value='';$('loginChallengeInput').value='';$('loginModalMessage').textContent='';
  renderLoginModal();updateProtocolBatchControls();
 }
 function closeLoginModal(){
  const modal=$('loginModal');if(!modal)return;
  protocolLoginModalOpen=false;modal.hidden=true;$('loginPassword').value='';$('loginChallengeInput').value='';$('loginModalMessage').textContent='';
+ loginModalMode='qr';loginQrPayload='';$('loginQr').replaceChildren();$('loginQr').textContent='';
  updateProtocolBatchControls();
 }
 function renderProtocol(){
@@ -444,13 +483,15 @@ function renderProtocol(){
  if(data.logged_in)loginText='已登录：'+(data.username||'')+(data.display_name?'（'+data.display_name+'）':'');
  else if(data.expired)loginText='登录已过期，请重新登录';
  if(login.status==='running')loginText=login.challenge?('等待输入'+(login.challenge.kind==='captcha'?'图形验证码':'动态验证码')):(login.message||'正在登录…');
- else if(login.status==='failed')loginText='登录失败：'+(login.message||'');
- else if(login.status==='cancelled')loginText='登录已取消';
+ else if(!data.logged_in&&login.status==='failed')loginText='登录失败：'+(login.message||'');
+ else if(!data.logged_in&&login.status==='cancelled')loginText='登录已取消';
  $('protocolLoginStatus').textContent=loginText;
  const vp=data.version_profile;$('protocolVersionBadge').textContent=vp?('体育应用 '+vp.label+' · '+vp.sensor_hz+' Hz'):'体育应用版本未配置';
  renderProtocolSummary();
  $('protocolConfigWarning').textContent=data.config_error||'';
  const jobRunning=job.status==='running',loginRunning=login.status==='running',batchRunning=!!(batch&&batch.running);
+ const versionSelect=$('protocolVersion');
+ if(versionSelect){if(document.activeElement!==versionSelect||protocolActionBusy)versionSelect.value=data.version||$('sports_version').value||'1.2.1';versionSelect.disabled=protocolActionBusy||jobRunning||loginRunning||batchRunning||!!data.emulator_busy||!data.version;}
  $('protocolLogin').disabled=jobRunning||protocolActionBusy||loginRunning;
  $('protocolLogout').disabled=!data.logged_in||jobRunning||protocolActionBusy||loginRunning;
  $('protocolCheck').disabled=jobRunning||protocolActionBusy||!data.logged_in||!!data.config_error;
@@ -466,6 +507,8 @@ function renderProtocol(){
   const list=$('protocolBatchResults');list.replaceChildren();
   for(const row of (batch.results||[])){const li=document.createElement('li');li.textContent=row.name+'：'+(row.status||'')+' · '+(row.message||'');list.append(li);}
  }else{$('protocolBatchStatus').textContent='';$('protocolBatchResults').replaceChildren();}
+ const signature=JSON.stringify(data.batch_candidates||[]);
+ if(signature!==protocolBatchCandidateSignature){protocolBatchCandidateSignature=signature;renderProtocolBatchChoices(listedProfileNames,profileEntries);}
  updateProtocolBatchControls();
  if(login.challenge){if($('loginModal').hidden)openLoginModal();renderLoginModal();}
  else if(protocolLoginModalOpen){if(login.status==='success'){closeLoginModal();}else renderLoginModal();}
@@ -480,7 +523,7 @@ async function protocolAction(path,payload,confirmText){
  protocolActionBusy=true;if(protocolState)renderProtocol();
  try{
   const result=await api(path,payload||{});
-  if(['protocol/start','protocol/stop','protocol/sensor-retry','protocol/logout','protocol/login/cancel','protocol/login/start','protocol/login/answer'].includes(path)){protocolState=result;if(path==='protocol/start')protocolFeedback='';if(path==='protocol/logout')closeLoginModal();}
+  if(['protocol/start','protocol/stop','protocol/sensor-retry','protocol/logout','protocol/login/cancel','protocol/login/start','protocol/login/answer','protocol/login/qr-start','protocol/version'].includes(path)){protocolState=result;if(path==='protocol/start')protocolFeedback='';if(path==='protocol/logout')closeLoginModal();if(path==='protocol/version'&&protocolState.version)$('sports_version').value=protocolState.version;}
   else if(path==='protocol/batch-start'){if(protocolState)protocolState.batch=result.batch;else protocolState=result;}
   else if(path==='protocol/check'){protocolFeedback='自检：'+(result.ok?'通过':'未通过')+' · '+(result.message||'')+(result.logs&&result.logs.length?'\n'+result.logs.join('\n'):'');}
   else if(path==='protocol/preview'){protocolFeedback='预览生成成功（未上传）：'+result.distance_km+' km · '+result.duration+' · '+result.avg_pace+' /km · '+result.points+' 个点';}
@@ -501,12 +544,14 @@ $('protocolStart').onclick=()=>protocolAction('protocol/start',{},protocolConfir
 $('protocolStop').onclick=()=>protocolAction('protocol/stop',{});
 $('protocolSensorRetry').onclick=()=>protocolAction('protocol/sensor-retry',{});
 $('protocolQuit').onclick=async()=>{if(protocolBusyForUi())return;try{await api('quit',{});$('protocolResult').textContent='电脑控制程序已退出，可以关闭页面';clearInterval(poll);}catch(e){error(e);}};
-$('protocolBatchSelectAll').onclick=()=>{for(const [name,input] of protocolBatchInputs){protocolBatchSelected.add(name);input.checked=true;}updateProtocolBatchControls();};
+$('protocolBatchSelectAll').onclick=()=>{for(const [name,input] of protocolBatchInputs){if(protocolBatchEligibility.get(name)===true){protocolBatchSelected.add(name);input.checked=true;}}updateProtocolBatchControls();};
 $('protocolBatchClear').onclick=()=>{protocolBatchSelected.clear();for(const input of protocolBatchInputs.values())input.checked=false;updateProtocolBatchControls();};
 $('protocolBatchStart').onclick=async()=>{
  if(protocolActionBusy)return;
  const names=[...protocolBatchInputs.keys()].filter(name=>protocolBatchSelected.has(name));
  if(!names.length){error(new Error('请先勾选要批量协议提交的配置'));return;}
+ const invalid=names.filter(name=>protocolBatchEligibility.get(name)!==true);
+ if(invalid.length){error(new Error('以下配置未登录或登录态无效，未提交任何任务：'+invalid.join('、')));return;}
  if(!window.confirm('确认按顺序向学校体育系统提交这些配置？\n'+names.join('、')+'\n每个配置成功会各自计入完成日历（待审）1 次，不会自动重试。'))return;
  protocolActionBusy=true;renderProtocol();
  try{const result=await api('protocol/batch-start',{profiles:names});if(protocolState)protocolState.batch=result.batch;else protocolState=result;$('error').textContent='';}
@@ -515,6 +560,7 @@ $('protocolBatchStart').onclick=async()=>{
 $('loginModalSubmit').onclick=async()=>{
  if(protocolActionBusy)return;
  const challenge=protocolState?.login?.challenge;
+ if(!challenge&&loginModalMode==='qr')return;
  if(challenge){
   const value=$('loginChallengeInput').value.trim();if(!value){$('loginModalMessage').textContent='请输入验证码';return;}
   await protocolAction('protocol/login/answer',{id:challenge.id,value});
@@ -530,14 +576,73 @@ $('loginModalCancel').onclick=async()=>{
  closeLoginModal();
  if(running)await protocolAction('protocol/login/cancel',{}).catch(()=>{});
 };
+$('loginTabQr').onclick=()=>{if($('loginTabQr').disabled)return;loginModalMode='qr';renderLoginModal();};
+$('loginTabPassword').onclick=()=>{if($('loginTabPassword').disabled)return;loginModalMode='password';renderLoginModal();};
+$('loginQrRefresh').onclick=async()=>{if(protocolActionBusy||protocolState?.login?.status==='running')return;await protocolAction('protocol/login/qr-start',{});};
+$('protocolVersion').onchange=async()=>{const version=$('protocolVersion').value;if(protocolActionBusy||!protocolState)return;if(!window.confirm('切换体育应用版本为 '+version+'？\n当前登录凭证保留，之后的上传将按所选版本执行。')){renderProtocol();return;}await protocolAction('protocol/version',{version});};
+
+const scoresStepTitles={view_instance:'Android实例',view_compat:'兼容性补丁',view_app:'打开体育应用',view_records:'进入锻炼记录'};
+function renderScores(){
+ const state=scoresState||{};
+ $('scoresStatus').textContent=state.message||'尚未开始看成绩流程';
+ $('scoresSteps').replaceChildren();
+ for(const [key,title] of Object.entries(scoresStepTitles)){
+  const step=(state.steps||{})[key]||{status:'pending',message:'尚未执行'};
+  const li=document.createElement('li'),tag=document.createElement('span');
+  tag.className=step.status;tag.textContent=({pending:'待执行',running:'进行中',waiting:'等待处理',done:'已确认',skipped:'已跳过',failed:'失败'})[step.status]||step.status;
+  li.append(tag,document.createTextNode(title+' · '+step.message));$('scoresSteps').append(li);
+ }
+ const busy=!!state.busy;
+ $('scoresStart').disabled=busy||scoreActionBusy||protocolBusy()||!!lastState?.busy||!$('scoresInstance').value;
+ $('scoresStop').disabled=!busy||scoreActionBusy;
+ $('scoresRefresh').disabled=busy||scoreActionBusy;
+ $('scoresInstance').disabled=busy||scoreActionBusy;$('scoresVersion').disabled=busy||scoreActionBusy;
+}
+async function refreshScores(){
+ if(mode!=='scores')return;
+ const data=await api('scores/status');scoresState=data;renderScores();updateModeSwitch();
+}
+async function loadGate(){
+ try{
+  const data=await api('gate'),names=data.profiles||[],select=$('gateProfile');
+  select.replaceChildren(new Option('请选择已有实例',''));for(const name of names)select.add(new Option(name,name));
+  if(profile&&names.includes(profile))select.value=profile;else if(names.length)select.value=names[0];
+  $('gateProfileHint').textContent=names.length?'default 已移除；请选择已有实例，或先新建自己的独立实例。':'暂无实例。请先新建自己的独立实例并保存配置后再选择模式。';
+ }catch(e){$('gateError').textContent=e.message||String(e);}
+}
+$('scoresInstance').onchange=renderScores;$('scoresVersion').onchange=renderScores;
+$('scoresStart').onclick=async()=>{
+ if(scoresBusy()||protocolBusy()||lastState?.busy)return;
+ const instance=$('scoresInstance').value,sports_version=$('scoresVersion').value;
+ if(!instance){error(new Error('请先选择要查看的 Android 实例'));return;}
+ if(!window.confirm('确认在实例 '+instance+' 只加载兼容性补丁并进入体育应用“锻炼记录”？\n不会开始运动、不会加载定位中继或路线回放。'))return;
+ scoreActionBusy=true;renderScores();updateModeSwitch();
+ try{$('error').textContent='';scoresState=await api('scores/start',{instance,sports_version});}
+ catch(e){error(e);}
+ finally{scoreActionBusy=false;await refreshScores().catch(()=>{});renderScores();updateModeSwitch();}
+};
+$('scoresStop').onclick=async()=>{
+ if(!scoresBusy())return;scoreActionBusy=true;renderScores();updateModeSwitch();
+ try{scoresState=await api('scores/stop',{});}catch(e){error(e);}
+ finally{scoreActionBusy=false;await refreshScores().catch(()=>{});renderScores();updateModeSwitch();}
+};
+$('scoresRefresh').onclick=async()=>{if(scoresBusy())return;try{await bootstrap(false);await refreshScores();}catch(e){error(e);}};
 
 async function bootstrap(first=false){
  try{
   const data=await api('bootstrap');presets=data.presets;
-  const previousInstance=$('instance').value,previousPreset=$('preset').value;
+  const previousInstance=$('instance').value,previousPreset=$('preset').value,previousScoreInstance=$('scoresInstance').value;
   $('preset').replaceChildren(new Option('自定义路线',''));presets.forEach((p,i)=>$('preset').add(new Option(p.name,String(i))));
   $('instance').replaceChildren(new Option('自动选择实例',''));
   if(data.devices&&data.devices.length){for(const d of data.devices)$('instance').add(new Option(d.index+' · '+d.name,String(d.index)));}
+  $('scoresInstance').replaceChildren(new Option('请选择实例',''));
+  if(data.devices&&data.devices.length){for(const d of data.devices)$('scoresInstance').add(new Option(d.index+' · '+d.name,String(d.index)));}
+  const scorePreferred=data.settings?.draft?.values?.instance||data.state?.resolved_instance||data.state?.config?.instance||'';
+  const scoreValues=[...$('scoresInstance').options].map(o=>o.value).filter(Boolean);
+  if(previousScoreInstance&&scoreValues.includes(previousScoreInstance))$('scoresInstance').value=previousScoreInstance;
+  else if(scorePreferred&&scoreValues.includes(scorePreferred))$('scoresInstance').value=scorePreferred;
+  else if(scoreValues.length)$('scoresInstance').value=scoreValues[0];
+  if(first)$('scoresVersion').value=data.settings?.draft?.values?.sports_version||'1.2.1';
   updateProfiles(data.profiles,data.entries);
   if(first){
    settingsRevision=data.settings?.revision||0;$('mumu_home').value=data.home||'';
@@ -557,9 +662,11 @@ async function bootstrap(first=false){
   state(data.state);
   renderSimSummary();
   if(data.environment_error)error(new Error('模拟器检测失败：'+data.environment_error));
-  if(mode==='protocol')refreshProtocol().catch(()=>{});else refreshLive().catch(()=>{});
- if(mode!=='protocol')refreshProcesses().catch(()=>{});
- refreshCalendar().catch(()=>{});
+  if(mode==='protocol')refreshProtocol().catch(()=>{});
+  else if(mode==='scores')refreshScores().catch(()=>{});
+  else refreshLive().catch(()=>{});
+ if(mode!=='protocol'&&mode!=='scores')refreshProcesses().catch(()=>{});
+ if(mode!=='scores')refreshCalendar().catch(()=>{});
  }catch(e){error(e);}
 }
 
@@ -588,5 +695,5 @@ $('locate').onclick=()=>navigator.geolocation.getCurrentPosition(p=>{center=[p.c
 window.addEventListener('resize',draw);recommendation();setBodyMode();
 if(mode){
  updateModeSwitch();bootstrap(true);let pollTicks=0;
- poll=setInterval(async()=>{try{if(mode==='protocol'){await refreshProtocol();if(++pollTicks%5===0)await refreshProfiles();}else{const fresh=await api('state');if(!actionBusy)state(fresh);if(++pollTicks%5===0)await refreshProfiles();await refreshLive().catch(()=>{});await refreshProcesses().catch(()=>{});}await refreshCalendar().catch(()=>{});updateModeSwitch();}catch(e){error(e);}},2000);
-}
+ poll=setInterval(async()=>{try{if(mode==='protocol'){await refreshProtocol();if(++pollTicks%5===0)await refreshProfiles();}else if(mode==='scores'){await refreshScores();if(++pollTicks%5===0)await refreshProfiles();}else{const fresh=await api('state');if(!actionBusy)state(fresh);if(++pollTicks%5===0)await refreshProfiles();await refreshLive().catch(()=>{});await refreshProcesses().catch(()=>{});}if(mode!=='scores')await refreshCalendar().catch(()=>{});updateModeSwitch();}catch(e){error(e);}},2000);
+}else{loadGate();}

@@ -18,7 +18,7 @@ from runtime_context import runtime_context
 from profiles import Profiles, SettingsConflict
 from protocol_engine.service import ProtocolService
 
-VERSION = '1.2.1'
+VERSION = '1.3.0'
 
 
 LATEST_COMPAT_ACTIONS = {
@@ -92,7 +92,7 @@ def make_server(root, data_dir, port=0):
     root = Path(root).resolve()
     profiles = Profiles(root, data_dir)
     protocols = ProtocolService(root, data_dir, profiles)
-    workflow = profiles.get('default')
+    workflow = profiles.get(profiles.names()[0]) if profiles.names() else None
     token = secrets.token_urlsafe(32)
     action_lock = threading.Lock()
 
@@ -109,10 +109,13 @@ def make_server(root, data_dir, port=0):
             return secrets.compare_digest(self.headers.get('Authorization', ''), 'Bearer '+token)
 
         def selected_workflow(self):
-            return profiles.get(self.selected_profile())
+            name=self.selected_profile()
+            if not name:
+                raise ValueError('请先选择或新建独立配置')
+            return profiles.get(name)
 
         def selected_profile(self):
-            return parse_qs(urlparse(self.path).query).get('profile',['default'])[0]
+            return parse_qs(urlparse(self.path).query).get('profile',[''])[0]
 
         def respond(self, status, value, mime='application/json; charset=utf-8'):
             content = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode('utf-8')
@@ -131,30 +134,34 @@ def make_server(root, data_dir, port=0):
                 if not self.authorized():
                     self.respond(403, {'error': '本机访问令牌无效，请从 Start.cmd 重新打开'}); return
                 try:
-                    workflow=self.selected_workflow()
-                    if path == '/api/state':
-                        self.respond(200, workflow.snapshot())
-                    elif path == '/api/profiles':
-                        self.respond(200, {'profiles':profiles.names(),'entries':profiles.overview(),'settings':profiles.settings(self.selected_profile())})
-                    elif path == '/api/calendar':
-                        self.respond(200, calendar_history(data_dir))
-                    elif path == '/api/protocol/status':
-                        self.respond(200, protocols.status(self.selected_profile()))
-                    elif path == '/api/protocol/batch-status':
-                        self.respond(200, {'batch': protocols.batch_status()})
-                    elif path == '/api/ping':
-                        self.respond(200, {'version': VERSION, 'root': str(root), 'runtime_context':runtime_context()})
-                    elif path == '/api/diagnostics':
-                        payload = workflow.diagnostics_snapshot()
-                        payload['profile'] = self.selected_profile()
-                        self.respond(200, payload)
-                    elif path == '/api/processes':
+                    if path == '/api/gate':
+                        self.respond(200, {'profiles':profiles.names(),'entries':profiles.overview(),'version':VERSION}); return
+                    if path == '/api/ping':
+                        self.respond(200, {'version': VERSION, 'root': str(root), 'runtime_context':runtime_context()}); return
+                    if path == '/api/calendar':
+                        self.respond(200, calendar_history(data_dir)); return
+                    if path == '/api/processes':
                         rows = []
                         with profiles.lock:
                             for name in profiles.names():
                                 for entry in profiles.workflows[name].tracker.running():
                                     rows.append({'profile': name, **entry})
-                        self.respond(200, {'processes': rows})
+                        self.respond(200, {'processes': rows}); return
+                    workflow=self.selected_workflow()
+                    if path == '/api/state':
+                        self.respond(200, workflow.snapshot())
+                    elif path == '/api/profiles':
+                        self.respond(200, {'profiles':profiles.names(),'entries':profiles.overview(),'settings':profiles.settings(self.selected_profile())})
+                    elif path == '/api/protocol/status':
+                        self.respond(200, protocols.status(self.selected_profile()))
+                    elif path == '/api/protocol/batch-status':
+                        self.respond(200, {'batch': protocols.batch_status()})
+                    elif path == '/api/scores/status':
+                        self.respond(200, profiles.view(self.selected_profile()).snapshot())
+                    elif path == '/api/diagnostics':
+                        payload = workflow.diagnostics_snapshot()
+                        payload['profile'] = self.selected_profile()
+                        self.respond(200, payload)
                     elif path == '/api/batch-status':
                         query = parse_qs(urlparse(self.path).query)
                         request_id = query.get('request_id', [None])[0]
@@ -195,6 +202,7 @@ def make_server(root, data_dir, port=0):
                     self.respond(400, {'error': str(exc)})
                 return
             resources = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'application/javascript; charset=utf-8'),
+                         '/qrcode.js': ('qrcode.js', 'application/javascript; charset=utf-8'),
                          '/favicon.ico': ('favicon.ico', 'image/x-icon'), '/icon.png': ('icon.png', 'image/png'),
                          '/icon.ico': ('favicon.ico', 'image/x-icon')}
             if path not in resources:
@@ -237,7 +245,39 @@ def make_server(root, data_dir, port=0):
                     except (BrokenPipeError, ConnectionResetError):
                         pass
                     return
+                if path == '/api/quit':
+                    if not action_lock.acquire(blocking=False):
+                        self.respond(409, {'error':'启动适配正在进行，请等待完成再退出'}); return
+                    try:
+                        if not profiles.can_quit() or not protocols.idle():
+                            raise ValueError('请先停止所有配置的流程并等待桥接清理完成，再退出')
+                        threading.Thread(target=self.server.shutdown, daemon=True).start()
+                    finally:
+                        action_lock.release()
+                    self.respond(200, {'ok': True, 'message': '电脑控制程序已退出，可以关闭页面'}); return
                 workflow=self.selected_workflow()
+                if path.startswith('/api/scores/'):
+                    name = self.selected_profile()
+                    view = profiles.view(name)
+                    if path == '/api/scores/start':
+                        if not isinstance(data, dict) or set(data) != {'instance', 'sports_version'}:
+                            raise ValueError('看成绩请求格式无效')
+                        if not action_lock.acquire(blocking=False):
+                            self.respond(409, {'error':'另一个启动操作正在进行，请稍后重试'}); return
+                        try:
+                            if workflow.busy:
+                                raise ValueError('该配置的模拟器回放正在运行，不能同时看成绩')
+                            if protocols.busy_for(name) or protocols.login_busy(name):
+                                raise ValueError('该配置的协议任务或登录正在进行，不能同时看成绩')
+                            settings = profiles.settings(name)
+                            values = (settings.get('draft') or {}).get('values') or {}
+                            view.start_view(data['instance'], data['sports_version'], values.get('mumu_home', ''))
+                        finally:
+                            action_lock.release()
+                        self.respond(200, view.snapshot()); return
+                    if path == '/api/scores/stop':
+                        self.respond(200, view.stop_view()); return
+                    raise ValueError('接口不存在')
                 if path.startswith('/api/protocol/'):
                     name = self.selected_profile()
                     if path == '/api/protocol/login/start':
@@ -248,6 +288,8 @@ def make_server(root, data_dir, port=0):
                         self.respond(200, protocols.login_answer(name, data.get('id', 0), data.get('value',''))); return
                     elif path == '/api/protocol/login/cancel':
                         self.respond(200, protocols.login_cancel(name)); return
+                    elif path == '/api/protocol/login/qr-start':
+                        self.respond(200, protocols.login_qr_start(name)); return
                     elif path == '/api/protocol/logout':
                         self.respond(200, protocols.logout(name)); return
                     elif path == '/api/protocol/check':
@@ -257,6 +299,10 @@ def make_server(root, data_dir, port=0):
                     elif path == '/api/protocol/start':
                         protocols.start(name)
                         self.respond(200, protocols.status(name)); return
+                    elif path == '/api/protocol/version':
+                        if not isinstance(data, dict) or set(data) != {'version'}:
+                            raise ValueError('切换版本请求格式无效')
+                        self.respond(200, protocols.set_version(name, data['version'])); return
                     elif path == '/api/protocol/stop':
                         protocols.stop(name)
                         self.respond(200, protocols.status(name)); return
@@ -283,21 +329,14 @@ def make_server(root, data_dir, port=0):
                     try:
                         if protocols.busy_for(self.selected_profile()):
                             raise ValueError('该配置的协议任务正在运行，不能同时启动模拟器回放')
+                        if profiles.view_busy(self.selected_profile()):
+                            raise ValueError('该配置正在使用看成绩模式，不能同时启动模拟器回放')
                         if path=='/api/resume':workflow.resume()
                         else:workflow.start(data, new=path == '/api/new')
                     finally:
                         action_lock.release()
                 elif path == '/api/stop':
                     workflow.stop()
-                elif path == '/api/quit':
-                    if not action_lock.acquire(blocking=False):
-                        self.respond(409, {'error':'启动适配正在进行，请等待完成再退出'}); return
-                    try:
-                        if not profiles.can_quit() or not protocols.idle():
-                            raise ValueError('请先停止所有配置的流程并等待桥接清理完成，再退出')
-                        threading.Thread(target=self.server.shutdown, daemon=True).start()
-                    finally:
-                        action_lock.release()
                 else:
                     raise ValueError('接口不存在')
                 self.respond(200, workflow.snapshot())

@@ -128,33 +128,33 @@ class DesktopTests(unittest.TestCase):
             thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
             self.addCleanup(thread.join,3);self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
             base='http://127.0.0.1:'+str(server.server_port)
-            workflow=server.profiles.get('default');job='a'*32
+            workflow=server.profiles.get('one');job='a'*32
             workflow.state.update(job=job,phase='failed',message='Command timed out',error='mumu-cli timed out after 30 seconds')
             workflow.state['steps']={'mumu':{'status':'running','message':'等待 MuMu 主程序'}}
             workflow.save()
             entry=workflow.tracker.start(['mumu-cli.exe','main','launch'],stage='checking');workflow.tracker.attach(entry,4321)
-            log_dir=Path(folder)/'jobs'/job;log_dir.mkdir(parents=True)
+            log_dir=Path(folder)/'profiles'/'one'/'jobs'/job;log_dir.mkdir(parents=True)
             (log_dir/'relay.log').write_text('relay started\n',encoding='utf8')
             (log_dir/'secret.txt').write_text('no',encoding='utf8')
             opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
             def get(path):
                 with opener.open(urllib.request.Request(base+path,headers={'Authorization':'Bearer '+server.token})) as response:return json.load(response)
-            data=get('/api/diagnostics?profile=default')
+            data=get('/api/diagnostics?profile=one')
             self.assertEqual(data['error'],'mumu-cli timed out after 30 seconds')
             self.assertEqual(data['running'][0]['pid'],4321)
             self.assertIn('relay started',data['logs']['relay.log']['tail'])
             self.assertEqual(data['recent'][-1]['label'],'mumu-cli.exe main launch')
             procs=get('/api/processes')
-            self.assertTrue(any(p['profile']=='default' and p['pid']==4321 for p in procs['processes']))
-            log=get('/api/logs?profile=default&job='+job+'&file=relay.log')
+            self.assertTrue(any(p['profile']=='one' and p['pid']==4321 for p in procs['processes']))
+            log=get('/api/logs?profile=one&job='+job+'&file=relay.log')
             self.assertIn('relay started',log['tail'])
-            with self.assertRaises(urllib.error.HTTPError) as denied:get('/api/logs?profile=default&job='+job+'&file=secret.txt')
+            with self.assertRaises(urllib.error.HTTPError) as denied:get('/api/logs?profile=one&job='+job+'&file=secret.txt')
             self.assertEqual(denied.exception.code,400)
     def test_batch_status_merges_live_state_and_errors(self):
         with tempfile.TemporaryDirectory() as folder:
             profiles=Profiles(ROOT,folder);request='b'*32
-            profiles.batch_requests={request:{'request_id':request,'profiles':['default'],'accepted':True,'created':1000.0,'results':[{'name':'default','status':'started','message':'已按参数发起启动'}]}}
-            workflow=profiles.get('default')
+            profiles.batch_requests={request:{'request_id':request,'profiles':['one'],'accepted':True,'created':1000.0,'results':[{'name':'one','status':'started','message':'已按参数发起启动'}]}}
+            workflow=profiles.get('one')
             workflow.state.update(job='c'*32,phase='failed',message='Command timed out',error='full details',busy=False)
             entry=workflow.tracker.start(['mumu-cli.exe','main','launch'],stage='checking');workflow.tracker.attach(entry,99)
             status=profiles.batch_status(request)
@@ -276,7 +276,8 @@ class DesktopTests(unittest.TestCase):
                     with self.assertRaises(urllib.error.HTTPError) as caught:
                         urllib.request.urlopen(urllib.request.Request(base+'/api/state',headers=headers))
                     self.assertEqual(caught.exception.code,403)
-                req=urllib.request.Request(base+'/api/state',headers={'Authorization':'Bearer '+server.token})
+                server.profiles.get('one')
+                req=urllib.request.Request(base+'/api/state?profile=one',headers={'Authorization':'Bearer '+server.token})
                 with urllib.request.urlopen(req) as response:
                     self.assertEqual(json.load(response)['phase'],'idle')
                     self.assertEqual(response.headers['Cache-Control'],'no-store')

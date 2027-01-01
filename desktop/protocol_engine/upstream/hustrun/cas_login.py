@@ -19,11 +19,13 @@ import hashlib
 import json
 import re
 import shutil
+import time
+import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Callable, Optional
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 import requests
 from Crypto.Cipher import PKCS1_v1_5
@@ -272,6 +274,98 @@ def _set_session_headers(session: requests.Session):
             "Accept-Language": "zh-CN,zh;q=0.9",
         }
     )
+
+
+def cas_qr_login(
+    server_url: str,
+    qr_callback: Optional[Callable[[str], None]] = None,
+    cancelled: Optional[Callable[[], bool]] = None,
+    timeout: int = 180,
+) -> LoginResult:
+    """使用统一身份认证页面的企业微信扫码登录，并复用同一会话领取 App 凭证。
+
+    二维码内容来自官方页面脚本：
+    /cas/qyQrLogin?uuid=<uuid>&service=<urlencode(service)>；
+    随后轮询 /cas/checkQRCodeScan，直到成功返回 redirect_url。
+    这里不猜测额外接口，也不输出二维码 UUID 之外的任何会话信息。
+    """
+    session = requests.Session()
+    _set_session_headers(session)
+    server_url = server_url.rstrip("/")
+    trace: list[str] = []
+    try:
+        page = session.get(f"{server_url}/cas/appLogin", allow_redirects=True, timeout=30)
+    except requests.RequestException as exc:
+        return LoginResult(False, error=f"无法打开 CAS 登录页: {exc}", trace=trace)
+    trace.extend(_redirect_trace(page))
+    if page.status_code != 200:
+        return LoginResult(False, error=f"CAS 登录页返回 HTTP {page.status_code}", trace=trace)
+    if (urlparse(page.url).hostname or "").lower() != "pass.hust.edu.cn":
+        return LoginResult(False, error=f"CAS 重定向目标异常: {page.url}", trace=trace)
+    service = parse_qs(urlparse(page.url).query).get("service", [""])[0]
+    if not service:
+        return LoginResult(False, error="CAS 页面缺少扫码登录 service 参数", trace=trace)
+    qr_uuid = str(uuid.uuid4())
+    qr_payload = (
+        "https://pass.hust.edu.cn/cas/qyQrLogin?uuid="
+        + qr_uuid
+        + "&service="
+        + quote(service, safe="")
+    )
+    if qr_callback is not None:
+        qr_callback(qr_payload)
+    deadline = time.monotonic() + timeout
+    last_error = ""
+    while time.monotonic() < deadline:
+        if cancelled is not None and cancelled():
+            return LoginResult(False, error="登录已取消", trace=trace)
+        try:
+            probe = session.get(
+                "https://pass.hust.edu.cn/cas/checkQRCodeScan",
+                params={"random": str(time.time()), "uuid": qr_uuid},
+                timeout=20,
+            )
+        except requests.RequestException as exc:
+            last_error = str(exc)
+            time.sleep(3)
+            continue
+        if probe.status_code != 200:
+            last_error = f"HTTP {probe.status_code}"
+            time.sleep(3)
+            continue
+        text = probe.text.strip()
+        if not text:
+            time.sleep(3)
+            continue
+        try:
+            payload = probe.json()
+        except ValueError:
+            last_error = "扫码轮询返回了非 JSON 响应"
+            time.sleep(3)
+            continue
+        if not isinstance(payload, dict):
+            last_error = "扫码轮询返回类型异常"
+            time.sleep(3)
+            continue
+        redirect_url = payload.get("redirect_url") or payload.get("redirectUrl")
+        if not redirect_url:
+            message = payload.get("message") or payload.get("msg") or payload.get("error") or ""
+            return LoginResult(
+                False,
+                error=f"扫码登录未完成: {message or '响应缺少 redirect_url'}",
+                trace=trace,
+            )
+        trace.append(f"扫码成功 -> {redirect_url}")
+        try:
+            final = session.get(str(redirect_url), allow_redirects=True, timeout=30)
+        except requests.RequestException as exc:
+            return LoginResult(False, error=f"扫码确认后跳转失败: {exc}", trace=trace)
+        trace.extend(_redirect_trace(final))
+        result = _parse_login_response(final)
+        result.trace = trace
+        return result
+    detail = "; 最后错误: " + last_error if last_error else ""
+    return LoginResult(False, error="扫码登录超时，二维码可能已失效，请刷新后重试" + detail, trace=trace)
 
 
 def _build_post_data(

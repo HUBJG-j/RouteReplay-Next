@@ -69,11 +69,13 @@ def _entropy(profile):
 class LoginJob:
     """Runs CAS login in one thread and lets the UI answer captcha prompts."""
 
-    def __init__(self, profile, server_url, username, password):
+    def __init__(self, profile, server_url, username, password, method='password'):
         self.profile = profile
         self.server_url = server_url
         self.username = username
         self._password = password
+        self.method = method
+        self.qr = ''
         self.condition = threading.Condition()
         self.challenge = None
         self._challenge_id = 0
@@ -92,7 +94,17 @@ class LoginJob:
                 "status": self.status,
                 "message": self.message,
                 "challenge": dict(self.challenge) if self.challenge else None,
+                "method": self.method,
+                "qr": self.qr,
             }
+
+    def _set_qr(self, payload):
+        with self.condition:
+            if self._cancelled or self.status != "running":
+                return
+            self.qr = str(payload or "")
+            self.message = "请使用企业微信扫描二维码登录"
+            self.condition.notify_all()
 
     def answer(self, challenge_id, value):
         with self.condition:
@@ -146,13 +158,26 @@ class LoginJob:
 
     def run(self):
         try:
-            result = cas_module.cas_login(
-                self.server_url,
-                self.username,
-                self._password,
-                captcha_callback=lambda image, suffix: self._ask("captcha", image=image, suffix=suffix),
-                dynamic_code_callback=lambda message: self._ask("dynamic_code", message=message or "请输入企业微信动态验证码"),
-            )
+            if self.method == 'qr':
+                result = cas_module.cas_qr_login(
+                    self.server_url,
+                    qr_callback=self._set_qr,
+                    cancelled=lambda: self._cancelled,
+                )
+                if self._cancelled:
+                    with self.condition:
+                        self.status = "cancelled"
+                        self.message = "登录已取消"
+                        self.challenge = None
+                    return
+            else:
+                result = cas_module.cas_login(
+                    self.server_url,
+                    self.username,
+                    self._password,
+                    captcha_callback=lambda image, suffix: self._ask("captcha", image=image, suffix=suffix),
+                    dynamic_code_callback=lambda message: self._ask("dynamic_code", message=message or "请输入企业微信动态验证码"),
+                )
         except LoginCancelled as exc:
             with self.condition:
                 self.status = "cancelled"

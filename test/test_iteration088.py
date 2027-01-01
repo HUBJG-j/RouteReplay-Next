@@ -103,10 +103,11 @@ class Iteration088Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             p=Profiles(ROOT,folder)
             self.assertIs(p.get('Alice'),p.get('ALICE'))
-            self.assertIs(p.get('default'),p.get('DEFAULT'))
+            with self.assertRaises(ValueError): p.get('default')
+            with self.assertRaises(ValueError): p.get('DEFAULT')
             p.save_settings('ALICE',draft())
             self.assertEqual(p.settings('Alice')['draft'],draft())
-            self.assertEqual(p.names(),['default','Alice'])
+            self.assertEqual(p.names(),['Alice'])
 
     def test_two_windows_conflict_leaves_newer_saved_values_intact(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -142,7 +143,7 @@ class Iteration088Tests(unittest.TestCase):
                     replies=[]
                     action=threading.Thread(target=lambda:replies.append(request('latest-compat',{'action':'open'})))
                     action.start();self.assertTrue(entered.wait(2))
-                    for path,data in [('latest-compat',{'action':'restore'}),('new',settings()),('quit',{})]:
+                    for path,data in [('latest-compat',{'action':'restore'}),('new?profile=one',settings()),('quit',{})]:
                         self.assertEqual(request(path,data)[0],409)
                     release.set();action.join(3);self.assertEqual(replies[0][0],200)
                 w=server.profiles.get('two');w.busy=True

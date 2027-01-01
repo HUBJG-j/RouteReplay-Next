@@ -11,7 +11,7 @@ import webbrowser
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runtime_context import runtime_context
 
-VERSION='1.2.1'
+VERSION='1.3.0'
 LOCAL_HTTP=urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 

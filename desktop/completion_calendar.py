@@ -113,15 +113,9 @@ def history(data_dir, today=None):
                 all_entries.append({**entry, "profile": folder.name})
             for entry in _protocol_entries(folder / "protocol" / "protocol_events.jsonl"):
                 all_entries.append({**entry, "profile": folder.name})
-    default_entries = _diagnostic_entries(data_dir / "diagnostics.jsonl")
-    for entry in default_entries:
-        all_entries.append({**entry, "profile": "default"})
-    default_protocol = _protocol_entries(data_dir / "protocol" / "protocol_events.jsonl")
-    for entry in default_protocol:
-        all_entries.append({**entry, "profile": "default"})
-    if (default_entries or default_protocol) and "default" not in profiles:
-        profiles.append("default")
-    profiles = sorted(set(profiles), key=lambda name: (name != "default", name.casefold(), name))
+    # The former implicit "default" profile was removed. Its legacy root-level
+    # files remain untouched on disk but are not shown as a current instance.
+    profiles = sorted(set(profiles), key=lambda name: (name.casefold(), name))
     days = {}
     for entry in sorted(all_entries, key=lambda item: (item["ts"], item["profile"])):
         bucket = days.setdefault(entry["day"], {"count": 0, "profiles": {}, "entries": []})

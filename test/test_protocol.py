@@ -186,6 +186,69 @@ class ProtocolServiceTests(unittest.TestCase):
             self.service.batch_start(["test", "other"])
         self.assertIsNone(self.service.batch)
 
+    def test_expired_or_unlogged_profile_blocks_whole_batch_and_is_ineligible(self):
+        self._login()
+        self.profiles.save_settings("other", make_draft())
+        rows = {row["name"]: row for row in self.service.batch_candidates()}
+        self.assertTrue(rows["test"]["eligible"])
+        self.assertFalse(rows["other"]["eligible"])
+        self.assertFalse(rows["other"]["logged_in"])
+        self.assertIn("尚未登录", rows["other"]["reason"])
+        with self.assertRaisesRegex(ValueError, "尚未登录"):
+            self.service.batch_start(["test", "other"])
+        self.assertIsNone(self.service.batch)
+        expired = base64.urlsafe_b64encode(json.dumps({"exp": int(time.time()) - 3600}).encode()).decode().rstrip("=")
+        self.service._ensure("test")["session"]["token"] = "header." + expired + ".signature"
+        rows = {row["name"]: row for row in self.service.batch_candidates()}
+        self.assertFalse(rows["test"]["eligible"])
+        self.assertTrue(rows["test"]["expired"])
+        self.assertIn("已过期", rows["test"]["reason"])
+        with self.assertRaisesRegex(ValueError, "已过期"):
+            self.service.batch_start(["test"])
+        self.assertIsNone(self.service.batch)
+
+    def test_qr_login_saves_session_and_exposes_qr(self):
+        release = threading.Event()
+        def fake_qr(server_url, qr_callback=None, cancelled=None, timeout=180):
+            qr_callback("https://pass.hust.edu.cn/cas/qyQrLogin?uuid=test&service=encoded")
+            release.wait(3)
+            return LoginResult(True, token=valid_token(), secret="base64secret-value", xh="U456", name="扫码测试")
+        try:
+            with patch("protocol_engine.auth.cas_module.cas_qr_login", side_effect=fake_qr):
+                state = self.service.login_qr_start("test")
+                self.assertEqual(state["login"]["method"], "qr")
+                for _ in range(100):
+                    state = self.service.status("test")
+                    if state["login"].get("qr"):
+                        break
+                    time.sleep(0.02)
+                self.assertIn("qyQrLogin", state["login"]["qr"])
+                self.assertEqual(state["login"]["status"], "running")
+                release.set()
+                for _ in range(100):
+                    state = self.service.status("test")
+                    if state["login"]["status"] in ("success", "failed"):
+                        break
+                    time.sleep(0.02)
+        finally:
+            release.set()
+        self.assertEqual(state["login"]["status"], "success", state["login"])
+        self.assertTrue(state["logged_in"])
+        self.assertEqual(state["username"], "U456")
+        self.assertTrue((Path(self.tmp.name) / "profiles" / "test" / "protocol" / "session.dpapi").exists())
+
+    def test_set_sports_version_persists_and_blocks_while_running(self):
+        state = self.service.set_version("test", "1.1.0")
+        self.assertEqual(state["version"], "1.1.0")
+        self.assertEqual(self.service._saved_config("test")["sports_version"], "1.1.0")
+        state = self.service.set_version("test", "1.2.1")
+        self.assertEqual(state["version"], "1.2.1")
+        with self.assertRaisesRegex(ValueError, "不支持"):
+            self.service.set_version("test", "9.9.9")
+        self.service._ensure("test")["job"] = {"status": "running"}
+        with self.assertRaisesRegex(ValueError, "上传进行中"):
+            self.service.set_version("test", "1.1.0")
+
     def test_check_uses_supplied_auth(self):
         self._login()
         captured = {}
@@ -264,6 +327,29 @@ class ProtocolServerTests(unittest.TestCase):
             self.assertEqual(result["distance_km"], "2.1")
             self.assertNotIn("token", json.dumps(payload).lower())
 
+
+    def test_gate_hides_default_and_version_endpoint(self):
+        with tempfile.TemporaryDirectory() as folder:
+            server = make_server(ROOT, folder)
+            server.profiles.save_settings('test', make_draft())
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            self.addCleanup(server.shutdown)
+            self.addCleanup(server.server_close)
+            base = 'http://127.0.0.1:' + str(server.server_port)
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            def request(path, data=None):
+                headers = {'Authorization': 'Bearer ' + server.token}
+                body = None
+                if data is not None:
+                    headers['Content-Type'] = 'application/json'
+                    body = json.dumps(data).encode()
+                with opener.open(urllib.request.Request(base + path, data=body, headers=headers)) as response:
+                    return json.load(response)
+            self.assertEqual(request('/api/gate')['profiles'], ['test'])
+            result = request('/api/protocol/version?profile=test', {'version': '1.1.0'})
+            self.assertEqual(result['version'], '1.1.0')
+            self.assertEqual(server.profiles.settings('test')['draft']['values']['sports_version'], '1.1.0')
 
 if __name__ == "__main__":
     unittest.main()

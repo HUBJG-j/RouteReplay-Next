@@ -229,6 +229,7 @@ class ProtocolService:
             "config_error": config_error,
             "emulator_busy": self._emulator_busy(name),
             "batch": batch,
+            "batch_candidates": self.batch_candidates(),
         }
 
     def login_start(self, name, username, password):
@@ -245,9 +246,27 @@ class ProtocolService:
                 raise ValueError("登录正在进行中，请先完成验证码或取消登录")
             job = auth_module.LoginJob(name, DEFAULT_SERVER_URL, username, password)
             state["login_job"] = job
-            state["login"] = {"status": "running", "message": "正在登录…", "challenge": None}
+            state["login"] = {"status": "running", "message": "正在登录…", "challenge": None, "method": "password", "qr": ""}
             state["session"] = state.get("session")
             thread = threading.Thread(target=self._run_login, args=(name, job), name="route-protocol-login-wrapper-" + name, daemon=True)
+            job.thread = thread
+            thread.start()
+        return self.status(name)
+
+    def login_qr_start(self, name):
+        state = self._ensure(name)
+        with self.lock:
+            if state.get("job", {}).get("status") == "running":
+                raise ValueError("协议上传进行中，不能切换登录")
+            old = state.get("login_job")
+            if old is not None and old.thread is not None and old.thread.is_alive():
+                raise ValueError("登录正在进行中，请先完成验证码或取消登录")
+            job = auth_module.LoginJob(name, DEFAULT_SERVER_URL, "", "", method="qr")
+            state["login_job"] = job
+            state["login"] = {"status": "running", "message": "正在获取扫码登录二维码…",
+                              "challenge": None, "method": "qr", "qr": ""}
+            thread = threading.Thread(target=self._run_login, args=(name, job),
+                                      name="route-protocol-login-wrapper-" + name, daemon=True)
             job.thread = thread
             thread.start()
         return self.status(name)
@@ -257,7 +276,7 @@ class ProtocolService:
         state = self._ensure(name)
         if job.status == "success" and job.result is not None:
             try:
-                session = auth_module.session_from_login(job.result, job.username)
+                session = auth_module.session_from_login(job.result, job.username or job.result.xh)
                 auth_module.save_session(str(self._proto_dir(name)), name, session)
                 with self.lock:
                     state["session"] = session
@@ -267,7 +286,8 @@ class ProtocolService:
                     state["login"] = {"status": "failed", "message": "登录成功但本地保存失败：" + _sanitize(exc), "challenge": None}
         else:
             with self.lock:
-                state["login"] = {"status": job.status, "message": _sanitize(job.message), "challenge": None}
+                state["login"] = {"status": job.status, "message": _sanitize(job.message),
+                                 "challenge": None, "method": job.method, "qr": job.qr}
 
     def login_answer(self, name, challenge_id, value):
         state = self._ensure(name)
@@ -294,7 +314,7 @@ class ProtocolService:
                 job.cancel()
             auth_module.clear_session(self._proto_dir(name))
             state["session"] = None
-            state["login"] = {"status": "idle", "message": "已退出协议登录", "challenge": None}
+            state["login"] = {"status": "idle", "message": "已退出协议登录", "challenge": None, "method": "", "qr": ""}
         return self.status(name)
 
     # ---- check / preview ------------------------------------------------
@@ -375,11 +395,19 @@ class ProtocolService:
         except Exception:
             return False
 
+    def _view_busy(self, name):
+        try:
+            return bool(self.profiles.view_busy(name))
+        except Exception:
+            return False
+
     def _preflight(self, name, config, state):
         if state.get("job", {}).get("status") == "running":
             raise ValueError("该配置已有协议任务在运行")
         if self._emulator_busy(name):
             raise ValueError("该配置的模拟器回放正在运行，不能同时提交协议任务")
+        if self._view_busy(name):
+            raise ValueError("该配置正在使用看成绩模式，不能同时提交协议任务")
         if state.get("login_job") is not None and state["login_job"].thread is not None and state["login_job"].thread.is_alive():
             raise ValueError("该配置正在登录，不能启动协议任务")
         mapping.validate_config(config)
@@ -576,6 +604,11 @@ class ProtocolService:
             batch = self.batch or {}
             return bool(batch.get("running") and name in (batch.get("names") or []))
 
+    def login_busy(self, name):
+        state = self._ensure(name)
+        job = state.get("login_job")
+        return bool(job is not None and job.thread is not None and job.thread.is_alive())
+
     def idle(self):
         with self.lock:
             if self.batch and self.batch.get("running"):
@@ -593,6 +626,42 @@ class ProtocolService:
             return json.loads(json.dumps(self.batch, ensure_ascii=False)) if self.batch else None
 
     # ---- batch ----------------------------------------------------------
+    def batch_candidates(self):
+        """Read-only eligibility map used by the batch picker and its test."""
+        rows = []
+        for name in self.profiles.names():
+            state = self._ensure(name)
+            session = state.get("session")
+            logged_in, expired, username, display = self._session_status(session)
+            reason = ""
+            try:
+                config = self._saved_config(name)
+                self._preflight(name, config, state)
+            except Exception as exc:
+                config = None
+                reason = str(exc)
+            rows.append({"name": name, "logged_in": logged_in, "expired": expired,
+                         "username": username, "display_name": display,
+                         "eligible": not reason, "reason": reason})
+        return rows
+
+    def set_version(self, name, version):
+        version = str(version or "").strip()
+        profile_for(version)
+        state = self._ensure(name)
+        with self.lock:
+            if state.get("job", {}).get("status") == "running":
+                raise ValueError("协议上传进行中，不能切换体育应用版本")
+            if self.batch and self.batch.get("running"):
+                raise ValueError("批量协议任务进行中，不能切换体育应用版本")
+            old = state.get("login_job")
+            if old is not None and old.thread is not None and old.thread.is_alive():
+                raise ValueError("协议登录进行中，不能切换体育应用版本")
+            if self._emulator_busy(name) or self._view_busy(name):
+                raise ValueError("该配置的模拟器流程正在运行，不能切换体育应用版本")
+            self.profiles.set_sports_version(name, version)
+        return self.status(name)
+
     def batch_start(self, names):
         if not isinstance(names, list) or not names:
             raise ValueError("请选择要批量提交的配置")

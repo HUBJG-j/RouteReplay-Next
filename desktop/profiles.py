@@ -5,7 +5,7 @@ import math
 import re
 import threading
 import time
-from core import Workflow, atomic_json, validated
+from core import Workflow, ScoresWorkflow, atomic_json, validated
 
 VALUE_FIELDS={'km','pace','deviation','ramp','loop','direction','instance','mumu_home','sports_version','preset'}
 FLAG_FIELDS={'random_start','orientation','automatic','fast'}
@@ -66,25 +66,35 @@ class Profiles:
         self.root, self.data_dir = Path(root), Path(data_dir)
         self.lock = threading.RLock()
         self.batch_requests = None
-        self.workflows = {'default': Workflow(root, data_dir)}
-        self._register('default')
+        self.workflows = {}
+        self.views = {}
         saved=self.data_dir/'profiles'
         if saved.exists():
             for folder in saved.iterdir():
-                if folder.is_dir() and re.fullmatch(r'[A-Za-z0-9_-]{1,32}',folder.name):
+                if (folder.is_dir() and folder.name.casefold() != 'default'
+                        and re.fullmatch(r'[A-Za-z0-9_-]{1,32}',folder.name)):
                     self.get(folder.name)
 
     def get(self, name):
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,32}', name):
             raise ValueError('配置编号只允许 1–32 位字母、数字、下划线或连字符')
+        if name.casefold() == 'default':
+            raise ValueError('default 配置已移除；请新建自己的实例后再使用')
         with self.lock:
             # Windows directories are case-insensitive: never create two workflow
             # objects pointing at the same account folder through different casing.
             name=next((existing for existing in self.workflows if existing.casefold()==name.casefold()),name)
             if name not in self.workflows:
                 self.workflows[name] = Workflow(self.root, self.data_dir/'profiles'/name)
+            if name not in self.views:
+                self.views[name] = ScoresWorkflow(self.root, self.data_dir/'profiles'/name)
             self._register(name)
             return self.workflows[name]
+
+    def view(self, name):
+        self.get(name)
+        with self.lock:
+            return self.views[name]
 
     def _register(self,name):
         path=self.workflows[name].data_dir/'settings.json'
@@ -93,7 +103,7 @@ class Profiles:
 
     def names(self):
         with self.lock:
-            return sorted(self.workflows,key=lambda n:(n!='default',n.casefold(),n))
+            return sorted(self.workflows, key=lambda n: (n.casefold(), n))
 
     def overview(self):
         with self.lock:
@@ -103,8 +113,12 @@ class Profiles:
                 config=state.get('config') or {}
                 entries.append({'name':name,'phase':state['phase'],'busy':state['busy'],
                                 'message':state['message'],
-                                'instance':config.get('instance') or state.get('resolved_instance','')})
+                                'instance':config.get('instance') or state.get('resolved_instance',''),
+                                'view_busy':bool(self.views[name].busy) if name in self.views else False})
             return entries
+
+    def view_busy(self, name):
+        return bool(self.view(name).busy)
 
     def settings(self,name):
         with self.lock:
@@ -128,10 +142,30 @@ class Profiles:
             atomic_json(workflow.data_dir/'settings.json',record)
             return record
 
+    def set_sports_version(self, name, version):
+        """Persist a validated sports-app version without touching other fields."""
+        if version not in ('1.1.0', '1.2.1'):
+            raise ValueError('不支持的体育应用版本')
+        with self.lock:
+            workflow=self.get(name)
+            if workflow.busy or self.views[name].busy:
+                raise ValueError('该配置的模拟器流程正在运行，不能切换体育应用版本')
+            settings=self.settings(name)
+            if settings.get('error') or settings.get('draft') is None:
+                raise ValueError(settings.get('error') or '该配置尚未保存参数，请先到配置模式保存')
+            draft=json.loads(json.dumps(settings['draft'], ensure_ascii=False))
+            draft['values']['sports_version']=version
+            saved_configuration(draft)
+            revision=settings.get('revision',0)
+            record={'schema':1,'draft':draft,'updated':time.time(),'revision':revision+1}
+            atomic_json(workflow.data_dir/'settings.json',record)
+            return record
+
     def can_quit(self):
         with self.lock:
             return all(not w.busy and not w.processes and not w.state.get('bridges_started') and w.state['phase'] in
-                       ('idle', 'complete', 'cancelled', 'failed') for w in self.workflows.values())
+                       ('idle', 'complete', 'cancelled', 'failed') for w in self.workflows.values()) and all(
+                           not v.busy for v in self.views.values())
 
     @staticmethod
     def _instance_key(config,state):
@@ -175,6 +209,8 @@ class Profiles:
             if any(name.casefold() not in known for name in names):
                 raise ValueError('配置不存在；请刷新列表，不会自动创建配置')
             names=[known[name.casefold()] for name in names]
+            if any(self.views[name].busy for name in names):
+                raise ValueError('所选配置中有看成绩流程正在运行；请等待完成后再批量启动')
             cache=self._batch_cache()
             if request_id in cache:
                 record=cache[request_id]

@@ -19,8 +19,10 @@ class ProfilePersistenceTests(unittest.TestCase):
             profiles=Profiles(ROOT,folder)
             profiles.get('account2')
             (Path(folder)/'profiles/legacy_empty').mkdir()
+            (Path(folder)/'profiles'/'default').mkdir()
             restored=Profiles(ROOT,folder)
-            self.assertEqual(restored.names(),['default','account2','legacy_empty'])
+            self.assertEqual(restored.names(),['account2','legacy_empty'])
+            with self.assertRaisesRegex(ValueError,'default'): restored.get('default')
             self.assertEqual(restored.get('account2').state['phase'],'idle')
 
     def test_edited_and_unfinished_values_restore_independently(self):
@@ -65,10 +67,10 @@ class ProfilePersistenceTests(unittest.TestCase):
                     return json.load(response)
             try:
                 request('/api/settings?profile=one',draft())
-                self.assertEqual(request('/api/profiles?profile=two')['profiles'],['default','one','two'])
+                self.assertEqual(request('/api/profiles?profile=two')['profiles'],['one','two'])
                 result=request('/api/bootstrap?profile=one')
                 self.assertEqual(result['settings']['draft'],draft())
-                self.assertEqual(result['profiles'],['default','one','two'])
+                self.assertEqual(result['profiles'],['one','two'])
                 self.assertIn('not installed',result['environment_error'])
                 self.assertTrue(result['presets'])
             finally:
