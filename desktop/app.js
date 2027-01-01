@@ -382,7 +382,7 @@ function renderCalendar(){
  renderCalendarDetail();
 }
 async function refreshCalendar(){
- if(mode!=='sim'&&mode!=='protocol')return;
+ if(mode)return;
  const data=await api('calendar');
  const signature=JSON.stringify(data);
  if(signature===calendarSignature&&calendarData)return;
@@ -491,7 +491,7 @@ function renderProtocol(){
  $('protocolConfigWarning').textContent=data.config_error||'';
  const jobRunning=job.status==='running',loginRunning=login.status==='running',batchRunning=!!(batch&&batch.running);
  const versionSelect=$('protocolVersion');
- if(versionSelect){if(document.activeElement!==versionSelect||protocolActionBusy)versionSelect.value=data.version||$('sports_version').value||'1.2.1';versionSelect.disabled=protocolActionBusy||jobRunning||loginRunning||batchRunning||!!data.emulator_busy||!data.version;}
+ if(versionSelect){versionSelect.value=data.version||$('sports_version').value||'1.2.1';versionSelect.disabled=protocolActionBusy||jobRunning||loginRunning||batchRunning||!!data.emulator_busy||!data.version;}
  $('protocolLogin').disabled=jobRunning||protocolActionBusy||loginRunning;
  $('protocolLogout').disabled=!data.logged_in||jobRunning||protocolActionBusy||loginRunning;
  $('protocolCheck').disabled=jobRunning||protocolActionBusy||!data.logged_in||!!data.config_error;
@@ -579,7 +579,7 @@ $('loginModalCancel').onclick=async()=>{
 $('loginTabQr').onclick=()=>{if($('loginTabQr').disabled)return;loginModalMode='qr';renderLoginModal();};
 $('loginTabPassword').onclick=()=>{if($('loginTabPassword').disabled)return;loginModalMode='password';renderLoginModal();};
 $('loginQrRefresh').onclick=async()=>{if(protocolActionBusy||protocolState?.login?.status==='running')return;await protocolAction('protocol/login/qr-start',{});};
-$('protocolVersion').onchange=async()=>{const version=$('protocolVersion').value;if(protocolActionBusy||!protocolState)return;if(!window.confirm('切换体育应用版本为 '+version+'？\n当前登录凭证保留，之后的上传将按所选版本执行。')){renderProtocol();return;}await protocolAction('protocol/version',{version});};
+$('protocolVersion').onchange=async()=>{const select=$('protocolVersion'),version=select.value,previous=protocolState?.version||$('sports_version').value||'1.2.1';if(protocolActionBusy||!protocolState){select.value=previous;renderProtocol();return;}if(!window.confirm('切换体育应用版本为 '+version+'？\n当前登录凭证保留，之后的上传将按所选版本执行。')){select.value=previous;renderProtocol();return;}await protocolAction('protocol/version',{version});};
 
 const scoresStepTitles={view_instance:'Android实例',view_compat:'兼容性补丁',view_app:'打开体育应用',view_records:'进入锻炼记录'};
 function renderScores(){
@@ -696,4 +696,4 @@ window.addEventListener('resize',draw);recommendation();setBodyMode();
 if(mode){
  updateModeSwitch();bootstrap(true);let pollTicks=0;
  poll=setInterval(async()=>{try{if(mode==='protocol'){await refreshProtocol();if(++pollTicks%5===0)await refreshProfiles();}else if(mode==='scores'){await refreshScores();if(++pollTicks%5===0)await refreshProfiles();}else{const fresh=await api('state');if(!actionBusy)state(fresh);if(++pollTicks%5===0)await refreshProfiles();await refreshLive().catch(()=>{});await refreshProcesses().catch(()=>{});}if(mode!=='scores')await refreshCalendar().catch(()=>{});updateModeSwitch();}catch(e){error(e);}},2000);
-}else{loadGate();}
+}else{loadGate();refreshCalendar().catch(()=>{});}

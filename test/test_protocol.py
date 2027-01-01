@@ -69,6 +69,12 @@ class MappingTests(unittest.TestCase):
             self.assertLessEqual(high, 5.0)
             self.assertLess(low, high)
 
+    def test_wgs84_route_is_converted_to_gcj02_for_school_map(self):
+        lat, lon = mapping.wgs84_to_gcj02(30.5149383, 114.4009608)
+        self.assertAlmostEqual(lat, 30.5126354, places=6)
+        self.assertAlmostEqual(lon, 114.4065015, places=6)
+        self.assertEqual(mapping.wgs84_to_gcj02(0.0, 0.0), (0.0, 0.0))
+
 
 class DpapiTests(unittest.TestCase):
     def test_roundtrip_and_entropy_binding(self):
@@ -93,6 +99,12 @@ class ProtocolServiceTests(unittest.TestCase):
         self.assertEqual(result["version"], "1.2.1")
         self.assertEqual(result["distance_km"], "2.1")
         self.assertGreater(result["points"], 100)
+        options = self.service._options("test", self.service._saved_config("test"), dry_run=True)
+        route = json.loads(Path(options.route_path).read_text(encoding="utf-8"))
+        expected = mapping.wgs84_to_gcj02(30.5126406, 114.413853)
+        self.assertAlmostEqual(route[0][0], expected[0], places=7)
+        self.assertAlmostEqual(route[0][1], expected[1], places=7)
+        self.assertNotAlmostEqual(route[0][0], 30.5126406, places=4)
 
     def test_login_challenge_dpapi_session_and_logout(self):
         calls = []

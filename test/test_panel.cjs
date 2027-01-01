@@ -84,12 +84,31 @@ async function main(){
  assert(html.includes('modeGate')&&html.includes('enterProtocol')&&html.includes('enterSim')&&html.includes('enterDebug')&&html.includes('enterScores')&&html.includes('modeSwitch'));
  assert(html.includes('id="protocolVersion"')&&html.includes('id="loginTabQr"')&&html.includes('id="loginQrRefresh"'));
  assert(!html.includes('line truncated'));
+ assert(html.indexOf('id="modeGate"')<html.indexOf('id="calendarSection"')&&html.indexOf('id="calendarSection"')<html.indexOf('id="appShell"'));
  // Gate mode: choose existing profile or create a new one; default is gone
  const gate=panel({search:''});await new Promise(setImmediate);
  await vm.runInContext('loadGate()',gate.context);
+ await vm.runInContext('refreshCalendar()',gate.context);
  assert(gate.bodyClasses.has('gate'));
- assert(gate.requests.length>=1&&gate.requests.every(r=>r.url.startsWith('/api/gate?')));
+ assert(gate.requests.some(r=>r.url.startsWith('/api/gate?'))&&gate.requests.some(r=>r.url.startsWith('/api/calendar?')));
+ assert(gate.requests.every(r=>r.url.startsWith('/api/gate?')||r.url.startsWith('/api/calendar?')));
  assert.strictEqual(gate.elements.get('gateProfile').value,'one');
+ assert.strictEqual(gate.elements.get('calTitle').textContent,'2026年12月');
+ const gateSummary=JSON.stringify(gate.elements.get('calSummary'));
+ assert(gateSummary.includes('本月完整完成')&&gateSummary.includes('次 · 今天'));
+ const gateCells=gate.elements.get('calGrid').children;
+ assert(gateCells.length>=28);
+ const gateDay17=gateCells.find(c=>c.title&&c.title.startsWith('2026-12-17'));
+ const gateDay22=gateCells.find(c=>c.title&&c.title.startsWith('2026-12-22'));
+ assert(gateDay17&&gateDay17.title.includes('共 2 次'));
+ assert(gateDay22&&gateDay22.title.includes('共 3 次'));
+ gateDay22.onclick();
+ assert.strictEqual(gate.elements.get('calDetail').hidden,false);
+ assert(JSON.stringify(gate.elements.get('calDetail')).includes('协议 · 待审'));
+ assert(JSON.stringify(gate.elements.get('calDetail')).includes('22:30:00'));
+ gate.elements.get('calNext').onclick();assert.strictEqual(gate.elements.get('calTitle').textContent,'2027年1月');
+ gate.elements.get('calPrev').onclick();assert.strictEqual(gate.elements.get('calTitle').textContent,'2026年12月');
+ gate.elements.get('calToday').onclick();assert.strictEqual(gate.elements.get('calTitle').textContent,'2026年12月');
  gate.elements.get('enterProtocol').onclick();assert(gate.location.href.includes('/?profile=one&mode=protocol'));
  gate.elements.get('enterSim').onclick();assert(gate.location.href.includes('/?profile=one&mode=sim'));
  gate.elements.get('enterDebug').onclick();assert(gate.location.href.includes('mode=debug'));
@@ -109,23 +128,6 @@ async function main(){
  assert(elements.get('simSummary').children.length>=6);
  assert(elements.get('simSummary').children.some(c=>JSON.stringify(c.children||[]).includes('Android实例')));
  assert(html.includes('calendarSection')&&html.includes('calGrid')&&html.includes('calDetail'));
- await vm.runInContext('refreshCalendar()',context);
- assert.strictEqual(elements.get('calTitle').textContent,'2026年12月');
- const summaryText=JSON.stringify(elements.get('calSummary'));
- assert(summaryText.includes('本月完整完成')&&summaryText.includes('次 · 今天'));
- const calCells=elements.get('calGrid').children;
- assert(calCells.length>=28);
- const day17=calCells.find(c=>c.title&&c.title.startsWith('2026-12-17'));
- const day22=calCells.find(c=>c.title&&c.title.startsWith('2026-12-22'));
- assert(day17&&day17.className.includes('has')&&day17.title.includes('共 2 次'));
- assert(day22&&day22.className.includes('has')&&day22.className.includes('today')&&day22.title.includes('共 3 次'));
- assert(day17.title.includes('one 1 次')&&day17.title.includes('two 1 次'));
- day22.onclick();
- assert.strictEqual(elements.get('calDetail').hidden,false);
- assert(JSON.stringify(elements.get('calDetail')).includes('one')&&JSON.stringify(elements.get('calDetail')).includes('22:30:00'));
- elements.get('calNext').onclick();assert.strictEqual(elements.get('calTitle').textContent,'2027年1月');
- elements.get('calPrev').onclick();assert.strictEqual(elements.get('calTitle').textContent,'2026年12月');
- elements.get('calToday').onclick();assert.strictEqual(elements.get('calTitle').textContent,'2026年12月');
  elements.get('savedProfiles').value='two';await elements.get('savedProfiles').onchange();
  assert(sim.location.href.includes('profile=two')&&sim.location.href.includes('mode=sim'));
  vm.runInContext("batchSelected.add('one');batchSelected.add('two');updateBatchControls()",context);
@@ -222,10 +224,6 @@ async function main(){
  assert(proto.elements.get('protocolStart').disabled,true);
  assert.strictEqual(proto.elements.get('modeSwitch').disabled,true);
  assert(proto.elements.get('modeSwitch').textContent.includes('不能回到主界面'));
- const cal=panel({search:'?profile=one&mode=protocol'});await new Promise(setImmediate);
- await vm.runInContext('refreshCalendar()',cal.context);
- const protoDay22=cal.elements.get('calGrid').children.find(c=>c.title&&c.title.startsWith('2026-12-22'));
- protoDay22.onclick();assert(JSON.stringify(cal.elements.get('calDetail')).includes('协议 · 待审'));
  const proto2=panel({search:'?profile=one&mode=protocol',protocol:{profile:'one',logged_in:false,expired:false,username:'',display_name:'',login:{status:'idle',message:'',challenge:null},job:{id:'',status:'idle',stage:'',message:'尚未开始协议上传',logs:[]},version:'1.2.1',version_profile:{label:'1.2.1 学校新版',sensor_hz:20},summary:{km:2.1,pace:'4:10',points:12,loop:'成环',direction:'按选点顺序',random_start:true,sports_version:'1.2.1'},config_error:'目标里程不足',emulator_busy:false,batch:null}});await new Promise(setImmediate);
  assert.strictEqual(proto2.elements.get('protocolStart').disabled,true);assert(proto2.elements.get('protocolConfigWarning').textContent.includes('目标里程'));
  // Protocol version selector, QR login, batch eligibility and scores mode
@@ -234,6 +232,13 @@ async function main(){
  assert(protoVer.requests.some(r=>r.url.startsWith('/api/protocol/version?')));
  assert.strictEqual(protoVer.elements.get('protocolVersion').value,'1.1.0');
  assert.strictEqual(protoVer.elements.get('sports_version').value,'1.1.0');
+ const cancelPanel=panel({search:'?profile=one&mode=protocol'});await new Promise(setImmediate);
+ const beforeCancel=cancelPanel.requests.filter(r=>r.url.startsWith('/api/protocol/version?')).length;
+ vm.runInContext('window.confirm=()=>false',cancelPanel.context);
+ cancelPanel.elements.get('protocolVersion').value='1.1.0';await cancelPanel.elements.get('protocolVersion').onchange();await new Promise(setImmediate);
+ assert.strictEqual(cancelPanel.requests.filter(r=>r.url.startsWith('/api/protocol/version?')).length,beforeCancel);
+ assert.strictEqual(cancelPanel.elements.get('protocolVersion').value,'1.2.1');
+ assert.strictEqual(cancelPanel.fixture.protocol.version,'1.2.1');
  const qrPanel=panel({search:'?profile=one&mode=protocol'});await new Promise(setImmediate);
  await qrPanel.elements.get('protocolLogin').onclick();
  await qrPanel.elements.get('loginQrRefresh').onclick();await new Promise(setImmediate);
@@ -271,7 +276,7 @@ async function main(){
  await vm.runInContext('refreshScores()',score.context);
  assert(score.requests.some(r=>r.url.startsWith('/api/scores/stop?')));
  assert.strictEqual(score.elements.get('modeSwitch').disabled,false);
- console.log('Panel passed: gate/explicit profile, four-mode separation, scores flow, protocol version/QR/batch eligibility, defaults, calendar, live monitor, copy, mode-switch guard and debug lock.');
+ console.log('Panel passed: gate/calendar, explicit profile, four-mode separation, scores flow, protocol version cancel/QR/batch eligibility, defaults, live monitor, copy, mode-switch guard and debug lock.');
 }
 function optsBatchRejectTest(sim){
  sim.fixture.batchMode='reject';

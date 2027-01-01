@@ -13,7 +13,7 @@ This directory contains the optional pure-protocol upload mode added in RouteRep
 
 - `upstream/hustrun/`: vendored protocol modules. RouteReplay only supplies credentials through `AuthConfig`; `pipeline.upload_route` and `check_session` accept an `auth` argument and do not read YAML/XML credential files.
 - `versions.py`: sports-app protocol profiles for 1.1.0 and 1.2.1.
-- `mapping.py`: RouteReplay route/pace mapping (loop/out-and-back, direction, random start, speed band).
+- `mapping.py`: RouteReplay route/pace mapping (loop/out-and-back, direction, random start, speed band) and WGS-84 to GCJ-02 conversion for protocol submissions.
 - `dpapi.py`, `auth.py`: DPAPI-encrypted session storage, password/CAPTCHA login challenges and enterprise WeChat QR login.
 - `service.py`: per-profile login/upload/batch state machine and calendar event append.
 - `vendor/`: pinned runtime dependencies (`requests`, `urllib3`, `idna`, `certifi`, `charset_normalizer`, `PyCryptodome`), copied from upstream wheels.
