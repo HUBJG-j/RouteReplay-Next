@@ -118,11 +118,13 @@ class StatusQueryTests(unittest.TestCase):
 
 
 class MuMuCompatibilityTests(unittest.TestCase):
-    def test_renderer_6823_is_allowlisted(self):
+    def test_renderer_6823_and_6825_are_allowlisted(self):
         import json
         manifest=json.loads((ROOT/'mumu'/'renderer-builds.json').read_text(encoding='utf-8'))
         entry=manifest['builds']['d472cd6b4315a5d744676dff2b45f8448775ecc3841953c1d12b843fc8744946']
         self.assertIn('6.8.23.0', entry['version'])
+        self.assertIn('6.8.25.0', entry['version'])
         self.assertIn('6.8.23.0', entry['host_versions_verified'])
+        self.assertIn('6.8.25.0', entry['host_versions_verified'])
 
 if __name__=='__main__':unittest.main()

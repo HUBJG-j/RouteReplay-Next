@@ -18,7 +18,7 @@ from runtime_context import runtime_context
 from profiles import Profiles, SettingsConflict
 from protocol_engine.service import ProtocolService
 
-VERSION = '1.3.1'
+VERSION = '1.3.2'
 
 
 LATEST_COMPAT_ACTIONS = {
